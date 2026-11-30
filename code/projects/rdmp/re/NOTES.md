@@ -1328,3 +1328,22 @@ Everything below hangs off a **NetGOHActor** (0x7f0 bytes, one per networked act
   attach and leaves 50 ms after the cover tap, every cycle; seen on screen crouched behind the crate. Total delay
   behind the remote: network + the 300 ms the state has to hold + the cover move.
 * Spawning puppets as the game's remote-player kind (+0xca 0x29) would not have helped: clones have +0x118 & 3 = 1.
+
+### Spike: the game's own clone code drives a clone, in one game (2026-11-30, netclone.cpp, [debug] netclone=1)
+Goal: before betting on the console game's leftover network code, run its owner -> clone path in one game, no network.
+* **Clone actor**: the game's remote-player spawner FUN_140221c20(out, *(*(0x142AC2AD0)+0x2b8), 0, def 0, 0,
+  Matrix34*, flags 4 | 8, id) works without a session: actor +0x118 = 01 (player, clone).
+* **NetGOHActors**: FUN_140219410 takes the object from a pool (DAT_142c82670) that only exists once a session started
+  (null: crash). Our own 0x7f0 bytes (16-aligned, zeroed) + the ctor **FUN_14048d250(this, desc, goh object, isClone)**
+  work: it links the actor and registers it in the actor -> net object map. desc = {u64 id, u32 peer, u32 0, u16 type =
+  *(u16*)0x142278EC8, u8 0}. The owner (on the local player) gets IsLocal (+0x5a |= 1) by hand.
+* **Per frame**: owner vfunc +0x18 (gather, FUN_140491070) and clone vfunc +0x20 (apply) take the net object manager as
+  2nd argument, only for a hash-map lookup (count +0x4d0, buckets +0x4c8): without a session a zeroed stand-in works.
+  The synced blocks are copied owner -> clone (weapon +0x200, aim +0x2c0, locomotion +0x3bc, player data +0x440, action
+  list +0x451); position is still our NudgePuppet beside the player.
+* **Result**: no crash; the clone's effective gait (motion +0xad4) followed the player's (walk / run / sprint / stand)
+  in 28 of 30 one-second samples (the 2 others mid-transition), driven by the game's own clone feeder FUN_1404971d0;
+  on screen a second Marston walks beside the player.
+* **Next**: the game's position blender (vfunc +0x138 / +0x140) instead of NudgePuppet; check aim, weapons, cover,
+  jumps on the clone; then the sync tree's own serialise / deserialise (node vt 0x141D69DD8: +0x10 write, +0x18 read;
+  field at base + node +0x20) instead of copying blocks, and the bytes over the Framework to the other game copy.
