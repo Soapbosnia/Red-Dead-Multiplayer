@@ -56,6 +56,9 @@ bool g_apply = true;          // [debug] netclone_apply: call the clone's vfunc 
 float g_side = 3.0f;
 float g_quatSign = 1.0f;
 bool g_ownership = true;      // [debug] netclone_ownership
+bool g_set7e4 = true;         // [debug] netclone_7e4
+bool g_local = false;         // [debug] netclone_local: set the clone's actor +0x118 bit1 (simulated locally, like puppets)
+bool g_sendPos = true;        // [debug] netclone_pos: 0 = no position updates (the clone moves only by its own locomotion)
 int g_brainEvent = 0;         // [debug] netclone_brain_event (0x2f installs MarstonBehave, a no-op on a clone)      // [debug] netclone_quat_sign: which way the heading turns the orientation quaternion          // [debug] netclone_side_m: the clone walks this far to the player's right
 uint32_t g_cloneGoh = 0;
 uintptr_t g_owner = 0, g_clone = 0;
@@ -246,6 +249,28 @@ uint64_t HolderUpdateHook(uintptr_t holder, uint32_t p2, uint32_t mask, uint32_t
     return g_holderOrig(holder, p2, mask, p4, p5, p6);
 }
 
+// [debug] diagnosis: the motion update FUN_140ce95f0(motion, ...): calls per second for the player's and the clone's.
+using MotionFn = uint64_t (*)(uintptr_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+MotionFn g_motionOrig = nullptr;
+// push rbx; push rbp; push rsi; push rdi; push r13; sub rsp,110h  (14 bytes, position independent)
+constexpr uint8_t kMotionPrologue[14] = {0x40, 0x53, 0x55, 0x56, 0x57, 0x41, 0x55, 0x48, 0x81, 0xEC, 0x10, 0x01, 0x00, 0x00};
+
+uint64_t MotionHook(uintptr_t m, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7, uint64_t a8) {
+    static int clone = 0, player = 0;
+    static ULONGLONG next = 0;
+    if (g_cloneGoh) {
+        const uintptr_t c = ActorFromGohHandle(g_cloneGoh), p = ActorFromGohHandle(SandboxPlayerGoh());
+        if (c && m == Ptr(c + 0x38)) ++clone;
+        else if (p && m == Ptr(p + 0x38)) ++player;
+        if (GetTickCount64() > next) {
+            next = GetTickCount64() + 1000;
+            Log("netclone: motion update calls/s: player %d, clone %d", player, clone);
+            clone = player = 0;
+        }
+    }
+    return g_motionOrig(m, a2, a3, a4, a5, a6, a7, a8);
+}
+
 void LogState(const char* who, uintptr_t netobj, uintptr_t actor) {
     const uintptr_t motion = Ptr(actor + 0x38), cc = Ptr(actor + 0x88);
     char loco[0x24 * 3 + 1] = {};
@@ -265,8 +290,15 @@ void LogState(const char* who, uintptr_t netobj, uintptr_t actor) {
         std::memcpy(&blendA, reinterpret_cast<void*>(motion + 0xab0), 4);
         std::memcpy(&blendB, reinterpret_cast<void*>(motion + 0xab4), 4);
     }
-    Log("netclone: %s move blend (motion +0xab0 / +0xab4) %.2f / %.2f, effective gait %u", who, blendA, blendB,
-        motion ? U32(motion + 0xad4) : 0);
+    const uintptr_t locoComp = motion && Ptr(motion + 0xaa8) ? Ptr(Ptr(motion + 0xaa8) + 0x58) : 0;
+    float l48 = 0.0f, l54 = 0.0f, ld4 = 0.0f;
+    if (locoComp && IsReadable(locoComp + 0x17d4, 4)) {
+        std::memcpy(&l48, reinterpret_cast<void*>(locoComp + 0x1748), 4);
+        std::memcpy(&l54, reinterpret_cast<void*>(locoComp + 0x1754), 4);
+        std::memcpy(&ld4, reinterpret_cast<void*>(locoComp + 0x17d4), 4);
+    }
+    Log("netclone: %s move blend (motion +0xab0 / +0xab4) %.2f / %.2f, effective gait %u | loco comp +0x1748 %.2f +0x1754 %.2f +0x17d4 %.2f",
+        who, blendA, blendB, motion ? U32(motion + 0xad4) : 0, l48, l54, ld4);
     Log("netclone: %s brain holder %p behaviour %p vt %p | inputs speed %.2f gait %u flags %02x %02x | motion +0xac4 %u +0xc6e %u +0xc6d %u", who,
         reinterpret_cast<void*>(holder), reinterpret_cast<void*>(beh), reinterpret_cast<void*>(beh ? Ptr(beh) : 0), speed,
         in ? Byte(in + 0x33c) : 0xff, in ? Byte(in + 0x33e) : 0xff, in ? Byte(in + 0x340) : 0xff, motion ? U32(motion + 0xac4) : 0,
@@ -288,12 +320,18 @@ void LoadNetCloneConfig(const wchar_t* ini) {
         g_holderOrig = reinterpret_cast<HolderUpdateFn>(DetourPic(GameAddr(0x140B0BA10), kHolderPrologue, sizeof(kHolderPrologue),
                                                                   reinterpret_cast<void*>(&HolderUpdateHook)));
         Log("netclone: brain-update hook %s", g_holderOrig ? "installed" : "FAILED");
+        g_motionOrig = reinterpret_cast<MotionFn>(DetourPic(GameAddr(0x140CE95F0), kMotionPrologue, sizeof(kMotionPrologue),
+                                                            reinterpret_cast<void*>(&MotionHook)));
+        Log("netclone: motion-update hook %s", g_motionOrig ? "installed" : "FAILED");
     }
     g_apply = GetPrivateProfileIntW(L"debug", L"netclone_apply", 1, ini) != 0;
     wchar_t b[32];
     GetPrivateProfileStringW(L"debug", L"netclone_side_m", L"3", b, 32, ini);
     g_side = static_cast<float>(_wtof(b));
     g_brainEvent = static_cast<int>(GetPrivateProfileIntW(L"debug", L"netclone_brain_event", 0, ini));
+    g_set7e4 = GetPrivateProfileIntW(L"debug", L"netclone_7e4", 1, ini) != 0;
+    g_local = GetPrivateProfileIntW(L"debug", L"netclone_local", 0, ini) != 0;
+    g_sendPos = GetPrivateProfileIntW(L"debug", L"netclone_pos", 1, ini) != 0;
     g_ownership = GetPrivateProfileIntW(L"debug", L"netclone_ownership", 1, ini) != 0;
     g_quatSign = static_cast<int>(GetPrivateProfileIntW(L"debug", L"netclone_quat_sign", 1, ini)) < 0 ? -1.0f : 1.0f;
 }
@@ -316,6 +354,14 @@ void NetCloneFrame() {
         if (!g_cloneGoh) { g_failed = true; return; }
         // like our puppets, the clone always gets the full actor update (the reduced one skips its locomotion)
         SetFullUpdateActor(ActorFromGohHandle(g_cloneGoh));
+        // template_player actors are made without an AI component (actor+0x28), and the locomotion runs in its update:
+        // the same step our NPC puppets needed (sandbox.cpp PreparePuppetLocomotion, FUN_140af93c0 creates it)
+        {
+            const uintptr_t a = ActorFromGohHandle(g_cloneGoh);
+            const uintptr_t before = a ? Ptr(a + 0x28) : 0;
+            PreparePuppetLocomotion(g_cloneGoh);
+            Log("netclone: clone AI component %p -> %p", reinterpret_cast<void*>(before), reinterpret_cast<void*>(a ? Ptr(a + 0x28) : 0));
+        }
         g_clone = MakeNetObject(g_cloneGoh, 0x52444D5000000002ull, true);
         Log("netclone: clone NetGOHActor %p (vt %p)", reinterpret_cast<void*>(g_clone), reinterpret_cast<void*>(Ptr(g_clone)));
         g_owner = MakeNetObject(SandboxPlayerGoh(), 0x52444D5000000001ull, false);
@@ -357,6 +403,10 @@ void NetCloneFrame() {
         std::memcpy(reinterpret_cast<void*>(g_clone + r.from), reinterpret_cast<void*>(g_owner + r.from), r.to - r.from);
     // The clone's health: the game's clone code applies the synced health, which this spike does not carry yet; at 0
     // the clone counts as dead and its brain skips the locomotion stage. Kept at the player's for now.
+    // the locomotion feeder (FUN_140493e80) puts the owner's locomotion blend values (block +0x3bc words 0 / 1) into the
+    // clone's locomotion component (+0x1748 / +0x1754) only while the clone object's +0x7e4 is set ([debug] netclone_7e4)
+    if (g_set7e4) *reinterpret_cast<uint8_t*>(g_clone + 0x7e4) = 1;
+    if (g_local) *reinterpret_cast<uint8_t*>(cloneActor + 0x118) |= 2;  // every frame: the apply copies IsLocal back
     const uintptr_t cloneHealth = Ptr(cloneActor + 0x60), playerHealth = Ptr(playerActor + 0x60);
     if (g_apply) reinterpret_cast<Fn>(Ptr(Ptr(g_clone) + 0x20))(g_clone, noManager);  // the clone's per-frame apply
     if (cloneHealth && playerHealth && IsReadable(cloneHealth + 0x20, 4)) {
@@ -370,7 +420,7 @@ void NetCloneFrame() {
     static ULONGLONG nextSend = 0;
     static Vec3 lastAt{};
     static ULONGLONG lastAtMs = 0;
-    if (now >= nextSend) {
+    if (g_sendPos && now >= nextSend) {
         nextSend = now + 100;
         const float dt = lastAtMs ? (now - lastAtMs) / 1000.0f : 0.0f;
         alignas(16) const float p[4] = {at.x, at.y, at.z, 0.0f};

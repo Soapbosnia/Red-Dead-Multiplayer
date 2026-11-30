@@ -1431,3 +1431,17 @@ Goal: before betting on the console game's leftover network code, run its owner 
   health after each apply, the builder runs for the clone ~68 / s, on the ground, with the player's move vector:
   move blend and effective gait follow the player's stop / walk / sprint. Next: find the health field in the sync
   data (SyncData FUN_140497f40) and copy it instead of forcing it; then check by eye.
+* **Still slides, seen by eye, with the locomotion request running** (2026-11-30). What is now established for the
+  clone, each measured with a hook:
+  - brain update ~210 / s with the locomotion stage ~70 / s (health kept at the player's);
+  - request builder ~68 / s; motion +0xab0 / +0xab4 move blend and +0xad4 gait **equal to the player's**;
+    locomotion component +0x1748 / +0x1754 / +0x17d4 equal (mostly 0 / 0 / 1 for both);
+  - **motion update FUN_140ce95f0 runs ~70 / s for the clone, as for the player**;
+  - AI component (actor+0x28) was missing (template_player); created like the puppets' (PreparePuppetLocomotion):
+    no change; clone object +0x7e4 set: no change; actor +0x118 bit1 set (local): no change.
+  - **With position updates off the clone does not move at all** (position and facing frozen while the player walks
+    20 m away), local flag or not: its own locomotion never moves it.
+  So the motion layer is fed and updated like the player's; what is missing is below it: the animation / move
+  network that turns the motion into leg cycles and root motion (on the player driven by its behaviour, MarstonBehave,
+  which is a no-op without playerInfo). Next: what drives the move network's locomotion state for a remote actor
+  (the synced action list / behaviour goal on the console, or a behaviour clones should run).
