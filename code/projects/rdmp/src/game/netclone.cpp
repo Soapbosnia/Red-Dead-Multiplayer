@@ -16,6 +16,7 @@
 #include "log.h"
 #include "memcheck.h"
 #include "patch.h"
+#include "puppet_player.h"
 #include "sandbox.h"
 
 namespace rdmp {
@@ -55,7 +56,7 @@ bool g_apply = true;          // [debug] netclone_apply: call the clone's vfunc 
 float g_side = 3.0f;
 float g_quatSign = 1.0f;
 bool g_ownership = true;      // [debug] netclone_ownership
-int g_brainEvent = 0x2f;      // [debug] netclone_brain_event      // [debug] netclone_quat_sign: which way the heading turns the orientation quaternion          // [debug] netclone_side_m: the clone walks this far to the player's right
+int g_brainEvent = 0;         // [debug] netclone_brain_event (0x2f installs MarstonBehave, a no-op on a clone)      // [debug] netclone_quat_sign: which way the heading turns the orientation quaternion          // [debug] netclone_side_m: the clone walks this far to the player's right
 uint32_t g_cloneGoh = 0;
 uintptr_t g_owner = 0, g_clone = 0;
 bool g_failed = false;
@@ -139,8 +140,31 @@ using FeederFn = void (*)(uintptr_t actor, uintptr_t inputs, uintptr_t ctx);
 FeederFn g_feederOrig = nullptr;
 constexpr uint8_t kFeederPrologue[12] = {0x40, 0x53, 0x55, 0x56, 0x41, 0x54, 0x41, 0x56, 0x48, 0x83, 0xEC, 0x60};
 
+// The player's desire as its behaviour left it this frame (taken in the hook below, when the feeder runs for the player):
+// what a clone needs and the game's clone feeder never writes (re/NOTES.md "Why the clone slides").
+alignas(16) uint8_t g_playerDesire[0x110] = {};  // inputs +0x240 .. +0x350
+bool g_haveDesire = false;
+uintptr_t g_cloneInputs = 0, g_playerInputs = 0;  // as the feeder saw them
+int g_desireMode = 1;  // [debug] netclone_desire: 0 off, 1 move vector + heading + 0x33f bits, 2 the whole desire
+
 void FeederHook(uintptr_t actor, uintptr_t inputs, uintptr_t ctx) {
     g_feederOrig(actor, inputs, ctx);
+    if (g_cloneGoh && actor == ActorFromGohHandle(g_cloneGoh)) g_cloneInputs = inputs;
+    if (g_cloneGoh && actor == ActorFromGohHandle(SandboxPlayerGoh())) g_playerInputs = inputs;
+    if (g_cloneGoh && g_desireMode) {
+        if (actor == ActorFromGohHandle(SandboxPlayerGoh())) {
+            std::memcpy(g_playerDesire, reinterpret_cast<void*>(inputs + 0x240), sizeof(g_playerDesire));
+            g_haveDesire = true;
+        } else if (g_haveDesire && actor == ActorFromGohHandle(g_cloneGoh)) {
+            if (g_desireMode == 2) {
+                std::memcpy(reinterpret_cast<void*>(inputs + 0x240), g_playerDesire, sizeof(g_playerDesire));
+            } else {
+                std::memcpy(reinterpret_cast<void*>(inputs + 0x290), g_playerDesire + 0x50, 0x10);  // move vector
+                std::memcpy(reinterpret_cast<void*>(inputs + 0x310), g_playerDesire + 0xd0, 4);     // heading
+                *reinterpret_cast<uint8_t*>(inputs + 0x33f) |= g_playerDesire[0xff] & 0xc2;        // move bits
+            }
+        }
+    }
     static ULONGLONG nextClone = 0, nextPlayer = 0;
     if (!g_cloneGoh) return;
     const bool clone = actor == ActorFromGohHandle(g_cloneGoh), player = actor == ActorFromGohHandle(SandboxPlayerGoh());
@@ -157,6 +181,36 @@ void FeederHook(uintptr_t actor, uintptr_t inputs, uintptr_t ctx) {
         *reinterpret_cast<uint8_t*>(inputs + 0x33f), *reinterpret_cast<uint8_t*>(inputs + 0x340), desire);
 }
 
+// [debug] diagnosis: the locomotion request builder FUN_140ba6a80(?, desire = inputs +0x240, ?, out, ?), every actor.
+using BuilderFn = void (*)(void*, uintptr_t desire, uint8_t, void*, uint32_t);
+BuilderFn g_builderOrig = nullptr;
+// mov rax,rsp; mov [rax+20h],r9; mov [rax+18h],r8b; mov [rax+8],rcx  (15 bytes, position independent)
+constexpr uint8_t kBuilderPrologue[15] = {0x48, 0x8B, 0xC4, 0x4C, 0x89, 0x48, 0x20, 0x44, 0x88, 0x40, 0x18, 0x48, 0x89, 0x48, 0x08};
+int g_builderCalls = 0;
+
+void BuilderHook(void* a1, uintptr_t desire, uint8_t a3, void* out, uint32_t a5) {
+    const uintptr_t clone = g_cloneGoh ? ActorFromGohHandle(g_cloneGoh) : 0;
+    const bool isClone = g_cloneInputs && desire == g_cloneInputs + 0x240;
+    if (g_playerInputs && desire == g_playerInputs + 0x240) {
+        static ULONGLONG nextP = 0;
+        if (GetTickCount64() > nextP) nextP = GetTickCount64() + 5000, Log("netclone: builder runs for the player (desire %p)", reinterpret_cast<void*>(desire));
+    }
+    float mx = 0.0f, mz = 0.0f;
+    if (isClone) std::memcpy(&mx, reinterpret_cast<void*>(desire + 0x50), 4), std::memcpy(&mz, reinterpret_cast<void*>(desire + 0x58), 4);
+    g_builderOrig(a1, desire, a3, out, a5);
+    if (!isClone) return;
+    ++g_builderCalls;
+    static ULONGLONG next = 0;
+    if (GetTickCount64() < next) return;
+    next = GetTickCount64() + 1000;
+    const uintptr_t motion = Ptr(clone + 0x38), cc = Ptr(clone + 0x88);
+    float b0 = 0.0f, b4 = 0.0f;
+    std::memcpy(&b0, reinterpret_cast<void*>(motion + 0xab0), 4), std::memcpy(&b4, reinterpret_cast<void*>(motion + 0xab4), 4);
+    Log("netclone: builder for the clone (%d calls so far): in move %.2f / %.2f, 33e %02x 33f %02x, cc+0xb00 %u cc+0x938 %u "
+        "on ground %u | out blend %.2f / %.2f, gait %u", g_builderCalls, mx, mz, *reinterpret_cast<uint8_t*>(desire + 0xfe),
+        *reinterpret_cast<uint8_t*>(desire + 0xff), U32(cc + 0xb00), U32(cc + 0x938), Byte(cc + 0x716), b0, b4, U32(motion + 0xad4));
+}
+
 void LogState(const char* who, uintptr_t netobj, uintptr_t actor) {
     const uintptr_t motion = Ptr(actor + 0x38), cc = Ptr(actor + 0x88);
     char loco[0x24 * 3 + 1] = {};
@@ -171,6 +225,13 @@ void LogState(const char* who, uintptr_t netobj, uintptr_t actor) {
     const uintptr_t in = holder ? holder + 0x3b8 : 0;
     float speed = 0.0f;
     if (in && IsReadable(in + 0x32c, 4)) std::memcpy(&speed, reinterpret_cast<void*>(in + 0x32c), 4);
+    float blendA = 0.0f, blendB = 0.0f;
+    if (motion && IsReadable(motion + 0xab0, 8)) {
+        std::memcpy(&blendA, reinterpret_cast<void*>(motion + 0xab0), 4);
+        std::memcpy(&blendB, reinterpret_cast<void*>(motion + 0xab4), 4);
+    }
+    Log("netclone: %s move blend (motion +0xab0 / +0xab4) %.2f / %.2f, effective gait %u", who, blendA, blendB,
+        motion ? U32(motion + 0xad4) : 0);
     Log("netclone: %s brain holder %p behaviour %p vt %p | inputs speed %.2f gait %u flags %02x %02x | motion +0xac4 %u +0xc6e %u +0xc6d %u", who,
         reinterpret_cast<void*>(holder), reinterpret_cast<void*>(beh), reinterpret_cast<void*>(beh ? Ptr(beh) : 0), speed,
         in ? Byte(in + 0x33c) : 0xff, in ? Byte(in + 0x33e) : 0xff, in ? Byte(in + 0x340) : 0xff, motion ? U32(motion + 0xac4) : 0,
@@ -181,16 +242,20 @@ void LogState(const char* who, uintptr_t netobj, uintptr_t actor) {
 
 void LoadNetCloneConfig(const wchar_t* ini) {
     g_enabled = GetPrivateProfileIntW(L"debug", L"netclone", 0, ini) != 0;
+    g_desireMode = static_cast<int>(GetPrivateProfileIntW(L"debug", L"netclone_desire", 1, ini));
     if (g_enabled && !g_feederOrig) {
         g_feederOrig = reinterpret_cast<FeederFn>(DetourPic(GameAddr(0x1404971D0), kFeederPrologue, sizeof(kFeederPrologue),
                                                             reinterpret_cast<void*>(&FeederHook)));
         Log("netclone: feeder hook %s", g_feederOrig ? "installed" : "FAILED");
+        g_builderOrig = reinterpret_cast<BuilderFn>(DetourPic(GameAddr(0x140BA6A80), kBuilderPrologue, sizeof(kBuilderPrologue),
+                                                              reinterpret_cast<void*>(&BuilderHook)));
+        Log("netclone: builder hook %s", g_builderOrig ? "installed" : "FAILED");
     }
     g_apply = GetPrivateProfileIntW(L"debug", L"netclone_apply", 1, ini) != 0;
     wchar_t b[32];
     GetPrivateProfileStringW(L"debug", L"netclone_side_m", L"3", b, 32, ini);
     g_side = static_cast<float>(_wtof(b));
-    g_brainEvent = static_cast<int>(GetPrivateProfileIntW(L"debug", L"netclone_brain_event", 0x2f, ini));
+    g_brainEvent = static_cast<int>(GetPrivateProfileIntW(L"debug", L"netclone_brain_event", 0, ini));
     g_ownership = GetPrivateProfileIntW(L"debug", L"netclone_ownership", 1, ini) != 0;
     g_quatSign = static_cast<int>(GetPrivateProfileIntW(L"debug", L"netclone_quat_sign", 1, ini)) < 0 ? -1.0f : 1.0f;
 }
@@ -211,6 +276,8 @@ void NetCloneFrame() {
         g_cloneGoh = SpawnClone(at, heading);
         Log("netclone: clone goh 0x%08x, actor %p", g_cloneGoh, reinterpret_cast<void*>(ActorFromGohHandle(g_cloneGoh)));
         if (!g_cloneGoh) { g_failed = true; return; }
+        // like our puppets, the clone always gets the full actor update (the reduced one skips its locomotion)
+        SetFullUpdateActor(ActorFromGohHandle(g_cloneGoh));
         g_clone = MakeNetObject(g_cloneGoh, 0x52444D5000000002ull, true);
         Log("netclone: clone NetGOHActor %p (vt %p)", reinterpret_cast<void*>(g_clone), reinterpret_cast<void*>(Ptr(g_clone)));
         g_owner = MakeNetObject(SandboxPlayerGoh(), 0x52444D5000000001ull, false);

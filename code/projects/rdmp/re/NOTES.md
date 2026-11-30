@@ -1370,3 +1370,57 @@ Goal: before betting on the console game's leftover network code, run its owner 
   desire). One difference: inputs +0x33f is 0xc2 for the player, 0x00 for the clone, even with the +0x460 block
   (behaviour goal; its applier sets +0x33f bits 0x40 / 0x80 under conditions) copied too. Open: what turns these
   inputs into a locomotion request for a clone.
+* **Why the clone slides (read-only RE, 2026-11-30).** Not tested in game.
+  - **The player behaviour does nothing on a clone.** MarstonBehave (vt 0x141D26BB8, update FUN_140bb4150) clears
+    two fields, then returns unless `playerInfo != 0 && playerInfo+0x5ec == this actor && playerInfo+0x5e9`. The
+    brain event 0x2f gives the clone that behaviour, but it is a no-op there: the clone has no playerInfo. Everything
+    the player has and the clone lacks comes from it:
+    - **inputs +0x33f |= 0xc0** (only while playerInfo+0x1c8);
+    - **+0x33f |= 0x02** together with the heading **+0x310**;
+    - the control apply (FUN_14034e9b0 / FUN_14034e470 / control +0x138 vfunc +0x30), which writes the desire's
+      **move vector**.
+    - FUN_140bb3330(this+0x20, ctx, inputs+0x240, ...) and the sub-behaviour at this+0x70 (FUN_140af8b50).
+    So the 0xc2 difference is a symptom.
+  - **Who consumes the inputs**: the holder update **FUN_140b0ba10(holder, ?, stageBits, ...)** runs its stages in
+    this order:
+    1. bit8: FUN_140b09980(inputs) reset, inputs +0x33e = (x & 0xeb) | 0x20;
+    2. bit11: FUN_140b0c920 = active behaviour, then the clone feeder FUN_1404971d0;
+    3. bit13: **FUN_140b61910(holder+0x210, inputs, holder+0x398, ?)**, when actor+0x60 is null or alive.
+    FUN_140b61910 hands the **desire = inputs+0x240** to **FUN_140ba6a80(*(holder+0x258), desire, bVar20, &out,
+    ?)**, the locomotion request builder used by every actor. In desire offsets (inputs = desire + 0x240) it writes:
+    - motion **+0xac8** = gait desire+0xfc (inputs +0x33c);
+    - motion +0xad0 = desire+0xe8;
+    - motion **+0xab0 = clamp(-desire+0x58), +0xab4 = clamp(desire+0x50)**, i.e. **inputs +0x298 / +0x290**. These are
+      desire words 0x16 / 0x14: the control object's move vector +0x128 / +0x120, written by its apply FUN_140373d40;
+    - motion **+0xacc** heading = desire+0xd0 (**inputs +0x310**) with +0xc6d = desire+0xff bit1 (**+0x33f bit1**);
+    - motion +0xc74 = +0x33f bit5, motion +0xc60 = desire+0x101 bit6;
+    - the anim side (motion+0xaa8->+0xb0) +0x224 / +0x228 / +0x22c;
+    - stance: when +0x33e bit5 is set, (actor+0x88)+0xb40 nibble = +0x33e bit4.
+    Gates in it:
+    - if (actor+0x88)+0xb00 != 0 and **+0x33f bit6 (0x40) is clear**, it zeroes motion +0xad4 / +0xac8 / +0xacc and
+      returns;
+    - if cc+0x938 != 0 and +0x33f bit7 is clear, it flags `out`;
+    - +0x33e bit6 makes desire+0xd4 (inputs +0x314) the speed;
+    - +0x33e bit2 (with no mount or vehicle) returns early.
+  - **What the clone lacks**: the clone feeder FUN_1404971d0 writes the gait, +0x33e, +0x314, +0x320 and motion
+    +0xac4 / +0xc6e, but **never the move vector (inputs +0x290 / +0x294 / +0x298)**, the heading +0x310 or the +0x33f
+    bits. So motion +0xab0 / +0xab4 stay 0. These are the most likely the move blend the walk cycle needs: an effective
+    gait (motion +0xad4) with a zero move blend = sliding in an idle pose. On the console, either the owner's
+    behaviour goal (block +0x460: move-to behaviour at set+0xab0, FUN_1404f0670 / FUN_1404971d0 second branch), or a
+    step only the net object manager ran, filled them. Not found.
+  - **To try (cheap)**, in the hook after FUN_1404971d0, for the clone:
+    1. copy the owner's desire **inputs +0x290..+0x29c** (move vector) and **+0x310** (heading), and set **+0x33f |=
+       0xc2**;
+    2. if that animates, it is the whole answer. If it doesn't, copy the owner's whole desire block inputs
+       +0x240..+0x350 (taken after the player's MarstonBehave ran, i.e. in the same hook on the player) to see
+       whether anything else in it matters.
+    Over the network, the move vector (3 floats) and the +0x33f bits would join the synced locomotion state. Drop the
+    brain event 0x2f: the behaviour it installs only runs for the playerInfo actor.
+* **Where it stops** (2026-11-30, hooks on the feeder FUN_1404971d0 and the request builder FUN_140ba6a80,
+  [debug] netclone_desire 1 / 2 copies the player's move vector / whole desire to the clone):
+  - the move vector, heading and +0x33f bits copied onto the clone's inputs do reach them (33f = c2);
+  - full actor update forced for the clone (puppet_player.cpp SetFullUpdateActor): no change;
+  - **the builder runs for the clone once, on its first frame, and never again**, while it runs every frame for
+    the player. So the clone's brain stops running its locomotion stage (FUN_140b0ba10 stage bit13 ->
+    FUN_140b61910 -> FUN_140ba6a80) after the first frame. Next: why the holder update drops that stage (its
+    stage bits, the actor+0x60 alive check, or the holder update not being called at all) for the clone.
