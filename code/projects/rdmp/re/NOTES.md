@@ -1364,3 +1364,9 @@ Goal: before betting on the console game's leftover network code, run its owner 
   as the build step FUN_140264bb4 sends a local player. The clone then runs vt 0x141D26BB8 like the player; on a
   screenshot it is mid-stride. Animation still to be confirmed by eye. ([debug] netclone_brain_event, 0 = off;
   netclone_ownership.)
+* **Still no walk animation** (2026-11-30): with the player behaviour running, the clone still slides in an idle
+  pose (seen by eye). A hook on the feeder FUN_1404971d0 (after it runs) shows the clone's inputs (holder +0x3b8)
+  matching the player's: direction +0x320, gait +0x33c, +0x33e = 0x28. Inputs +0x240 are zero for both (not the
+  desire). One difference: inputs +0x33f is 0xc2 for the player, 0x00 for the clone, even with the +0x460 block
+  (behaviour goal; its applier sets +0x33f bits 0x40 / 0x80 under conditions) copied too. Open: what turns these
+  inputs into a locomotion request for a clone.

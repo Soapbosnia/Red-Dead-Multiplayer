@@ -47,6 +47,7 @@ constexpr Range kBlocks[] = {
     {0x3bc, 0x3e0, "locomotion"},
     {0x440, 0x442, "player actor data"},
     {0x451, 0x45c, "action list"},
+    {0x460, 0x5a0, "behaviour goal / ledge / move flags (inputs +0x33f bits 0x40 / 0x80 on the clone)"},
 };
 
 bool g_enabled = false;
@@ -132,6 +133,30 @@ void ReceiveTransform(uintptr_t obj, const float pos[4], const float quat[4], co
     *reinterpret_cast<float*>(obj + 0xb0) = *reinterpret_cast<float*>(GameAddr(0x142314D3C));  // received at (game time)
 }
 
+// [debug] diagnosis: the clone feeder FUN_1404971d0(actor, inputs = brain holder +0x3b8, ctx), called for every actor
+// right after its behaviour; logs the clone's inputs as the feeder leaves them.
+using FeederFn = void (*)(uintptr_t actor, uintptr_t inputs, uintptr_t ctx);
+FeederFn g_feederOrig = nullptr;
+constexpr uint8_t kFeederPrologue[12] = {0x40, 0x53, 0x55, 0x56, 0x41, 0x54, 0x41, 0x56, 0x48, 0x83, 0xEC, 0x60};
+
+void FeederHook(uintptr_t actor, uintptr_t inputs, uintptr_t ctx) {
+    g_feederOrig(actor, inputs, ctx);
+    static ULONGLONG nextClone = 0, nextPlayer = 0;
+    if (!g_cloneGoh) return;
+    const bool clone = actor == ActorFromGohHandle(g_cloneGoh), player = actor == ActorFromGohHandle(SandboxPlayerGoh());
+    ULONGLONG& next = clone ? nextClone : nextPlayer;
+    if ((!clone && !player) || GetTickCount64() < next) return;
+    next = GetTickCount64() + 1000;
+    float dir = 0.0f, speed = 0.0f;
+    std::memcpy(&dir, reinterpret_cast<void*>(inputs + 0x320), 4);
+    std::memcpy(&speed, reinterpret_cast<void*>(inputs + 0x32c), 4);
+    char desire[0x40 * 3 + 1] = {};
+    for (int i = 0; i < 0x40; ++i) sprintf_s(desire + i * 3, 4, "%02x ", *reinterpret_cast<uint8_t*>(inputs + 0x240 + i));
+    Log("netclone: %s after brain: inputs dir %.2f speed %.2f gait %u flags 33e %02x 33f %02x 340 %02x | desire(+0x240) %s", clone ? "clone " : "player", dir, speed,
+        *reinterpret_cast<uint8_t*>(inputs + 0x33c), *reinterpret_cast<uint8_t*>(inputs + 0x33e),
+        *reinterpret_cast<uint8_t*>(inputs + 0x33f), *reinterpret_cast<uint8_t*>(inputs + 0x340), desire);
+}
+
 void LogState(const char* who, uintptr_t netobj, uintptr_t actor) {
     const uintptr_t motion = Ptr(actor + 0x38), cc = Ptr(actor + 0x88);
     char loco[0x24 * 3 + 1] = {};
@@ -156,6 +181,11 @@ void LogState(const char* who, uintptr_t netobj, uintptr_t actor) {
 
 void LoadNetCloneConfig(const wchar_t* ini) {
     g_enabled = GetPrivateProfileIntW(L"debug", L"netclone", 0, ini) != 0;
+    if (g_enabled && !g_feederOrig) {
+        g_feederOrig = reinterpret_cast<FeederFn>(DetourPic(GameAddr(0x1404971D0), kFeederPrologue, sizeof(kFeederPrologue),
+                                                            reinterpret_cast<void*>(&FeederHook)));
+        Log("netclone: feeder hook %s", g_feederOrig ? "installed" : "FAILED");
+    }
     g_apply = GetPrivateProfileIntW(L"debug", L"netclone_apply", 1, ini) != 0;
     wchar_t b[32];
     GetPrivateProfileStringW(L"debug", L"netclone_side_m", L"3", b, 32, ini);
