@@ -51,7 +51,8 @@ constexpr Range kBlocks[] = {
 
 bool g_enabled = false;
 bool g_apply = true;          // [debug] netclone_apply: call the clone's vfunc +0x20 every frame
-float g_side = 3.0f;          // [debug] netclone_side_m: the clone walks this far to the player's right
+float g_side = 3.0f;
+float g_quatSign = 1.0f;      // [debug] netclone_quat_sign: which way the heading turns the orientation quaternion          // [debug] netclone_side_m: the clone walks this far to the player's right
 uint32_t g_cloneGoh = 0;
 uintptr_t g_owner = 0, g_clone = 0;
 bool g_failed = false;
@@ -97,6 +98,38 @@ uint32_t SpawnClone(const Vec3& pos, float headingDeg) {
 uint8_t Byte(uintptr_t a) { return IsReadable(a, 1) ? *reinterpret_cast<uint8_t*>(a) : 0xff; }
 uint32_t U32(uintptr_t a) { return IsReadable(a, 4) ? *reinterpret_cast<uint32_t*>(a) : 0xffffffff; }
 
+// What the clone's movable node does when a transform arrives (vfunc +0x180, FUN_1404f2b70), without its first step:
+// that reads the session's network clock (*(0x142C456B8)+0x1548, no session here) to work out the latency, taken as
+// 0. Velocity and angular velocity go onto the actor through the target interface (obj+0x80, vfuncs +0x48 / +0x60);
+// the facing blender (vfunc +0x140) and position blender (vfunc +0x138) store a target and a correction rate, which
+// the per-frame update (vfunc +0x20) works off; a gap past the snap threshold (2.5 m) sets the matrix at once.
+void ReceiveTransform(uintptr_t obj, const float pos[4], const float quat[4], const float vel[4], const float angVel[4]) {
+    using V = void (*)(uintptr_t);
+    using SetVec = void (*)(uintptr_t, const float*);
+    const uintptr_t iface = obj + 0x80;
+    std::memcpy(reinterpret_cast<void*>(obj + 0xd0), vel, 16);
+    reinterpret_cast<SetVec>(Ptr(Ptr(iface) + 0x48))(iface, reinterpret_cast<const float*>(obj + 0xd0));
+    std::memcpy(reinterpret_cast<void*>(obj + 0xa0), angVel, 16);
+    reinterpret_cast<SetVec>(Ptr(Ptr(iface) + 0x60))(iface, reinterpret_cast<const float*>(obj + 0xa0));
+    alignas(16) uint8_t mat[0x100] = {};
+    using GetMat = void (*)(uintptr_t, void*);
+    reinterpret_cast<GetMat>(Ptr(Ptr(obj) + 0xb0))(obj, mat);
+    alignas(16) float q[4], p[4], v[4], w[4];
+    std::memcpy(q, quat, 16), std::memcpy(p, pos, 16), std::memcpy(v, vel, 16), std::memcpy(w, angVel, 16);
+    uint32_t snap = 0;
+    using Blend = void (*)(uintptr_t, float, float*, float*, uint32_t*, void*);
+    reinterpret_cast<Blend>(Ptr(Ptr(obj) + 0x140))(obj, 0.0f, q, w, &snap, mat);
+    reinterpret_cast<Blend>(Ptr(Ptr(obj) + 0x138))(obj, 0.0f, p, v, &snap, mat);
+    if (snap & 0xff) {
+        using IsX = bool (*)(uintptr_t);
+        if (reinterpret_cast<IsX>(Ptr(Ptr(obj) + 0x68))(obj)) reinterpret_cast<V>(Ptr(Ptr(iface) + 0x18))(iface);
+        else reinterpret_cast<GetMat>(Ptr(Ptr(iface) + 0x10))(iface, mat);
+    }
+    std::memcpy(reinterpret_cast<void*>(obj + 0xc0), pos, 16);   // last received position
+    std::memcpy(reinterpret_cast<void*>(obj + 0x90), quat, 16);  // and orientation
+    *reinterpret_cast<float*>(obj + 0xb0) = *reinterpret_cast<float*>(GameAddr(0x142314D3C));  // received at (game time)
+}
+
 void LogState(const char* who, uintptr_t netobj, uintptr_t actor) {
     const uintptr_t motion = Ptr(actor + 0x38), cc = Ptr(actor + 0x88);
     char loco[0x24 * 3 + 1] = {};
@@ -114,6 +147,7 @@ void LoadNetCloneConfig(const wchar_t* ini) {
     wchar_t b[32];
     GetPrivateProfileStringW(L"debug", L"netclone_side_m", L"3", b, 32, ini);
     g_side = static_cast<float>(_wtof(b));
+    g_quatSign = static_cast<int>(GetPrivateProfileIntW(L"debug", L"netclone_quat_sign", 1, ini)) < 0 ? -1.0f : 1.0f;
 }
 
 void NetCloneFrame() {
@@ -125,8 +159,8 @@ void NetCloneFrame() {
     if (!g_readyAt) g_readyAt = now + 8000;  // let the world settle first
     if (now < g_readyAt) return;
     const float h = heading * 0.01745329f;
-    // the player's right (a heading h faces (-sin h, -cos h))
-    const Vec3 at{pos.x + std::cos(h) * g_side, pos.y, pos.z - std::sin(h) * g_side};
+    // the clone walks the player's path, shifted g_side metres along world x
+    const Vec3 at{pos.x + g_side, pos.y, pos.z};
     if (!g_cloneGoh) {
         Log("netclone: spawning the clone actor (FUN_140221c20, flags player | clone)");
         g_cloneGoh = SpawnClone(at, heading);
@@ -151,12 +185,32 @@ void NetCloneFrame() {
     for (const Range& r : kBlocks)
         std::memcpy(reinterpret_cast<void*>(g_clone + r.from), reinterpret_cast<void*>(g_owner + r.from), r.to - r.from);
     if (g_apply) reinterpret_cast<Fn>(Ptr(Ptr(g_clone) + 0x20))(g_clone, noManager);  // the clone's per-frame apply
-    NudgePuppet(g_cloneGoh, at, heading);  // position: our correction for now (the game's blender is fed on receive)
+    // Position: about 10 "received" transforms a second, as a network would deliver them; the game blends in between.
+    static ULONGLONG nextSend = 0;
+    static Vec3 lastAt{};
+    static ULONGLONG lastAtMs = 0;
+    if (now >= nextSend) {
+        nextSend = now + 100;
+        const float dt = lastAtMs ? (now - lastAtMs) / 1000.0f : 0.0f;
+        alignas(16) const float p[4] = {at.x, at.y, at.z, 0.0f};
+        alignas(16) const float v[4] = {dt > 0 ? (at.x - lastAt.x) / dt : 0.0f, dt > 0 ? (at.y - lastAt.y) / dt : 0.0f,
+                                        dt > 0 ? (at.z - lastAt.z) / dt : 0.0f, 0.0f};
+        // rotation about y by the heading (the game's matrices: row 0 = (cos h, 0, -sin h))
+        alignas(16) const float q[4] = {0.0f, std::sin(h * 0.5f) * g_quatSign, 0.0f, std::cos(h * 0.5f)};
+        alignas(16) const float w[4] = {};
+        ReceiveTransform(g_clone, p, q, v, w);
+        lastAt = at, lastAtMs = now;
+    }
     static ULONGLONG nextLog = 0;
     if (now > nextLog) {
         nextLog = now + 1000;
         LogState("player", g_owner, playerActor);
         LogState("clone ", g_clone, cloneActor);
+        Vec3 cp{};
+        float ch = 0.0f;
+        if (GetPuppetPose(g_cloneGoh, cp, ch))
+            Log("netclone: target (%.2f, %.2f, %.2f) h %.0f | clone (%.2f, %.2f, %.2f) h %.0f | gap %.2f m", at.x, at.y, at.z,
+                heading, cp.x, cp.y, cp.z, ch, std::sqrt((cp.x - at.x) * (cp.x - at.x) + (cp.z - at.z) * (cp.z - at.z)));
     }
 }
 

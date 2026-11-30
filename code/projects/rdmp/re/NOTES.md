@@ -1347,3 +1347,12 @@ Goal: before betting on the console game's leftover network code, run its owner 
 * **Next**: the game's position blender (vfunc +0x138 / +0x140) instead of NudgePuppet; check aim, weapons, cover,
   jumps on the clone; then the sync tree's own serialise / deserialise (node vt 0x141D69DD8: +0x10 write, +0x18 read;
   field at base + node +0x20) instead of copying blocks, and the bytes over the Framework to the other game copy.
+* **Position through the game's blender** (2026-11-30): the spike first teleported the clone beside the player every
+  frame, so it looked glued to the player and its own locomotion never moved it. Now about 10 "received" transforms a
+  second go through what the movable node does on receive (vfunc +0x180, FUN_1404f2b70), minus its first step, which
+  reads the session's network clock (*(0x142C456B8)+0x1548) for the latency (taken as 0): velocity and angular
+  velocity onto the actor through the target interface (obj+0x80, **vfunc +0x48 / +0x60 (iface, const float\*)**),
+  then the facing blender vfunc +0x140 and position blender vfunc +0x138 (obj, latency, vec4\*, vec4\*, u32\* snap,
+  matrix from vfunc +0xb0), matrix set at once on a snap; the per-frame vfunc +0x20 works the correction off.
+  Result: the clone walks the player's path by itself (shifted 3 m along x), 0.3-0.4 m behind walking, 1.5-2 m
+  sprinting (no latency prediction yet), facing within a few degrees.
