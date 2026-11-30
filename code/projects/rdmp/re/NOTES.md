@@ -1424,3 +1424,10 @@ Goal: before betting on the console game's leftover network code, run its owner 
     the player. So the clone's brain stops running its locomotion stage (FUN_140b0ba10 stage bit13 ->
     FUN_140b61910 -> FUN_140ba6a80) after the first frame. Next: why the holder update drops that stage (its
     stage bits, the actor+0x60 alive check, or the holder update not being called at all) for the clone.
+* **Found: the clone was dead** (2026-11-30, hook on the brain update FUN_140b0ba10). Its brain updates as often as
+  the player's (~210 / s, ~70 with the locomotion stage bit 13), but the stage only runs the request builder when
+  actor+0x60 is null or alive: the clone's health (health comp +0x20) is 100 at spawn and **0 after the first apply**
+  (the clone's vfunc +0x20 applies the synced health, which the spike does not gather / copy). Kept at the player's
+  health after each apply, the builder runs for the clone ~68 / s, on the ground, with the player's move vector:
+  move blend and effective gait follow the player's stop / walk / sprint. Next: find the health field in the sync
+  data (SyncData FUN_140497f40) and copy it instead of forcing it; then check by eye.

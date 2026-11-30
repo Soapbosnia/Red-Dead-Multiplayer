@@ -211,6 +211,41 @@ void BuilderHook(void* a1, uintptr_t desire, uint8_t a3, void* out, uint32_t a5)
         *reinterpret_cast<uint8_t*>(desire + 0xff), U32(cc + 0xb00), U32(cc + 0x938), Byte(cc + 0x716), b0, b4, U32(motion + 0xad4));
 }
 
+// [debug] diagnosis: the brain (behaviour holder) update FUN_140b0ba10(holder, ?, stage mask, ?, ?, ?); stage bit 13
+// is the locomotion request (FUN_140b61910 -> FUN_140ba6a80), run only if actor+0x60 is null or alive with +0x160 past.
+using HolderUpdateFn = uint64_t (*)(uintptr_t holder, uint32_t p2, uint32_t mask, uint32_t p4, uint64_t p5, uint64_t p6);
+HolderUpdateFn g_holderOrig = nullptr;
+// mov rax,rsp; push rbx; push rsi; push rdi; push r14; sub rsp,0B8h  (15 bytes, position independent)
+constexpr uint8_t kHolderPrologue[15] = {0x48, 0x8B, 0xC4, 0x53, 0x56, 0x57, 0x41, 0x56, 0x48, 0x81, 0xEC, 0xB8, 0x00, 0x00, 0x00};
+
+uint64_t HolderUpdateHook(uintptr_t holder, uint32_t p2, uint32_t mask, uint32_t p4, uint64_t p5, uint64_t p6) {
+    struct Stat { int calls = 0, withLoco = 0; uint32_t orMask = 0; ULONGLONG next = 0; };
+    static Stat clone, player;
+    Stat* st = nullptr;
+    const char* who = "";
+    if (g_cloneGoh) {
+        if (const uintptr_t a = ActorFromGohHandle(g_cloneGoh); a && holder == Ptr(a + 0x40)) st = &clone, who = "clone ";
+        else if (const uintptr_t b = ActorFromGohHandle(SandboxPlayerGoh()); b && holder == Ptr(b + 0x40)) st = &player, who = "player";
+    }
+    if (st) {
+        ++st->calls;
+        st->orMask |= mask;
+        if (mask & (1u << 13)) ++st->withLoco;
+        if (GetTickCount64() > st->next) {
+            st->next = GetTickCount64() + 1000;
+            const uintptr_t actor = Ptr(holder + 0x10), health = Ptr(actor + 0x60);
+            float hp = -1.0f, until = -1.0f;
+            if (health && IsReadable(health + 0x160, 4))
+                std::memcpy(&hp, reinterpret_cast<void*>(health + 0x20), 4), std::memcpy(&until, reinterpret_cast<void*>(health + 0x160), 4);
+            Log("netclone: brain update %s: %d calls/s, %d with the locomotion stage, masks seen %08x, pending +0x3ec %08x | "
+                "health %.0f, +0x160 %.2f, game time %.2f", who, st->calls, st->withLoco, st->orMask, U32(holder + 0x3ec), hp, until,
+                *reinterpret_cast<float*>(GameAddr(0x142314D3C)));
+            st->calls = st->withLoco = 0, st->orMask = 0;
+        }
+    }
+    return g_holderOrig(holder, p2, mask, p4, p5, p6);
+}
+
 void LogState(const char* who, uintptr_t netobj, uintptr_t actor) {
     const uintptr_t motion = Ptr(actor + 0x38), cc = Ptr(actor + 0x88);
     char loco[0x24 * 3 + 1] = {};
@@ -250,6 +285,9 @@ void LoadNetCloneConfig(const wchar_t* ini) {
         g_builderOrig = reinterpret_cast<BuilderFn>(DetourPic(GameAddr(0x140BA6A80), kBuilderPrologue, sizeof(kBuilderPrologue),
                                                               reinterpret_cast<void*>(&BuilderHook)));
         Log("netclone: builder hook %s", g_builderOrig ? "installed" : "FAILED");
+        g_holderOrig = reinterpret_cast<HolderUpdateFn>(DetourPic(GameAddr(0x140B0BA10), kHolderPrologue, sizeof(kHolderPrologue),
+                                                                  reinterpret_cast<void*>(&HolderUpdateHook)));
+        Log("netclone: brain-update hook %s", g_holderOrig ? "installed" : "FAILED");
     }
     g_apply = GetPrivateProfileIntW(L"debug", L"netclone_apply", 1, ini) != 0;
     wchar_t b[32];
@@ -317,7 +355,17 @@ void NetCloneFrame() {
     reinterpret_cast<Fn>(Ptr(Ptr(g_owner) + 0x18))(g_owner, noManager);  // gather: player -> owner object
     for (const Range& r : kBlocks)
         std::memcpy(reinterpret_cast<void*>(g_clone + r.from), reinterpret_cast<void*>(g_owner + r.from), r.to - r.from);
+    // The clone's health: the game's clone code applies the synced health, which this spike does not carry yet; at 0
+    // the clone counts as dead and its brain skips the locomotion stage. Kept at the player's for now.
+    const uintptr_t cloneHealth = Ptr(cloneActor + 0x60), playerHealth = Ptr(playerActor + 0x60);
     if (g_apply) reinterpret_cast<Fn>(Ptr(Ptr(g_clone) + 0x20))(g_clone, noManager);  // the clone's per-frame apply
+    if (cloneHealth && playerHealth && IsReadable(cloneHealth + 0x20, 4)) {
+        float& hp = *reinterpret_cast<float*>(cloneHealth + 0x20);
+        const float want = *reinterpret_cast<float*>(playerHealth + 0x20);
+        static bool logged = false;
+        if (hp != want && !logged) logged = true, Log("netclone: clone health %.0f after the apply, set to %.0f", hp, want);
+        hp = want;
+    }
     // Position: about 10 "received" transforms a second, as a network would deliver them; the game blends in between.
     static ULONGLONG nextSend = 0;
     static Vec3 lastAt{};
