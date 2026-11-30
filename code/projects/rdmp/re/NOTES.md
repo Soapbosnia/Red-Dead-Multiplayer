@@ -1356,3 +1356,11 @@ Goal: before betting on the console game's leftover network code, run its owner 
   matrix from vfunc +0xb0), matrix set at once on a snap; the per-frame vfunc +0x20 works the correction off.
   Result: the clone walks the player's path by itself (shifted 3 m along x), 0.3-0.4 m behind walking, 1.5-2 m
   sprinting (no latency prediction yet), facing within a few degrees.
+* **No animations: the clone had no behaviour** (2026-11-30). Its brain holder (actor+0x40) existed but its active
+  behaviour (+0x388) was null; the player's runs vt 0x141D26BB8. The clone feeder still wrote the gait into the motion
+  (+0xac4 with +0xc6e), but nothing animated it. The ownership call (vfunc +0x38 (obj, 1, 0), what the net object
+  manager does after creating a clone) did not start one. The player brain start event did: {u64 0x18, u8 clone = 1,
+  u32 0x2f, u32* goh id} to the AI component (actor+0x28, FUN_140bee870) and the brain (actor+0x40, FUN_140b0e510),
+  as the build step FUN_140264bb4 sends a local player. The clone then runs vt 0x141D26BB8 like the player; on a
+  screenshot it is mid-stride. Animation still to be confirmed by eye. ([debug] netclone_brain_event, 0 = off;
+  netclone_ownership.)

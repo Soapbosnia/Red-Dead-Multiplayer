@@ -52,7 +52,9 @@ constexpr Range kBlocks[] = {
 bool g_enabled = false;
 bool g_apply = true;          // [debug] netclone_apply: call the clone's vfunc +0x20 every frame
 float g_side = 3.0f;
-float g_quatSign = 1.0f;      // [debug] netclone_quat_sign: which way the heading turns the orientation quaternion          // [debug] netclone_side_m: the clone walks this far to the player's right
+float g_quatSign = 1.0f;
+bool g_ownership = true;      // [debug] netclone_ownership
+int g_brainEvent = 0x2f;      // [debug] netclone_brain_event      // [debug] netclone_quat_sign: which way the heading turns the orientation quaternion          // [debug] netclone_side_m: the clone walks this far to the player's right
 uint32_t g_cloneGoh = 0;
 uintptr_t g_owner = 0, g_clone = 0;
 bool g_failed = false;
@@ -137,6 +139,17 @@ void LogState(const char* who, uintptr_t netobj, uintptr_t actor) {
     Log("netclone: %s actor %p +0x118 %02x stance %08x gait(motion+0xad4) %u actions %u | loco %s", who,
         reinterpret_cast<void*>(actor), Byte(actor + 0x118), cc ? U32(cc + 0xb40) : 0, motion ? U32(motion + 0xad4) : 0,
         Byte(netobj + 0x451), loco);
+    // the brain: behaviour holder actor+0x40, its active behaviour (+0x388), the inputs block (+0x3b8) the clone
+    // feeder writes (speed +0x32c, gait +0x33c, flags +0x33e / +0x340), and the motion's gait override (+0xac4, +0xc6e)
+    const uintptr_t holder = Ptr(actor + 0x40);
+    const uintptr_t beh = holder ? Ptr(holder + 0x388) : 0;
+    const uintptr_t in = holder ? holder + 0x3b8 : 0;
+    float speed = 0.0f;
+    if (in && IsReadable(in + 0x32c, 4)) std::memcpy(&speed, reinterpret_cast<void*>(in + 0x32c), 4);
+    Log("netclone: %s brain holder %p behaviour %p vt %p | inputs speed %.2f gait %u flags %02x %02x | motion +0xac4 %u +0xc6e %u +0xc6d %u", who,
+        reinterpret_cast<void*>(holder), reinterpret_cast<void*>(beh), reinterpret_cast<void*>(beh ? Ptr(beh) : 0), speed,
+        in ? Byte(in + 0x33c) : 0xff, in ? Byte(in + 0x33e) : 0xff, in ? Byte(in + 0x340) : 0xff, motion ? U32(motion + 0xac4) : 0,
+        motion ? Byte(motion + 0xc6e) : 0xff, motion ? Byte(motion + 0xc6d) : 0xff);
 }
 
 }  // namespace
@@ -147,6 +160,8 @@ void LoadNetCloneConfig(const wchar_t* ini) {
     wchar_t b[32];
     GetPrivateProfileStringW(L"debug", L"netclone_side_m", L"3", b, 32, ini);
     g_side = static_cast<float>(_wtof(b));
+    g_brainEvent = static_cast<int>(GetPrivateProfileIntW(L"debug", L"netclone_brain_event", 0x2f, ini));
+    g_ownership = GetPrivateProfileIntW(L"debug", L"netclone_ownership", 1, ini) != 0;
     g_quatSign = static_cast<int>(GetPrivateProfileIntW(L"debug", L"netclone_quat_sign", 1, ini)) < 0 ? -1.0f : 1.0f;
 }
 
@@ -170,6 +185,27 @@ void NetCloneFrame() {
         Log("netclone: clone NetGOHActor %p (vt %p)", reinterpret_cast<void*>(g_clone), reinterpret_cast<void*>(Ptr(g_clone)));
         g_owner = MakeNetObject(SandboxPlayerGoh(), 0x52444D5000000001ull, false);
         if (g_owner) *reinterpret_cast<uint8_t*>(g_owner + 0x5a) |= 1;  // IsLocal: the player owns its object
+        // What the net object manager does right after creating a clone: tell the object its ownership (vfunc +0x38,
+        // FUN_14048ede0(obj, changed, ?)): for a remote object it resets the actor's AI component (FUN_140b29c00 on
+        // actor+0x28 +0xc60), copies IsLocal to actor +0x118 bit1 and more ([debug] netclone_ownership).
+        if (g_clone && g_ownership) {
+            using Own = void (*)(uintptr_t, uint8_t, uint8_t);
+            reinterpret_cast<Own>(Ptr(Ptr(g_clone) + 0x38))(g_clone, 1, 0);
+            Log("netclone: clone ownership set (remote)");
+        }
+        // The brain start event the build step (FUN_140264bb4) sends a player actor: {u64 0x18, u8 clone, u32 0x2f, u32*
+        // goh id}, to the AI component actor+0x28 (FUN_140bee870) and the brain actor+0x40 (FUN_140b0e510). A clone gets
+        // none there; here it gets the player one with its clone flag set ([debug] netclone_brain_event, 0 = none).
+        if (g_brainEvent) {
+            const uintptr_t actor = ActorFromGohHandle(g_cloneGoh);
+            const uintptr_t goh = GohObject(g_cloneGoh);
+            uint32_t id = goh ? *reinterpret_cast<uint32_t*>(goh + 0x18) : 0;
+            struct alignas(8) Event { uint64_t kind; uint8_t clone; uint8_t pad[3]; uint32_t type; uint32_t* id; } ev{0x18, 1, {}, static_cast<uint32_t>(g_brainEvent), &id};
+            using Send = void (*)(uintptr_t, void*);
+            if (const uintptr_t ai = Ptr(actor + 0x28)) reinterpret_cast<Send>(GameAddr(0x140BEE870))(ai, &ev);
+            if (const uintptr_t brain = Ptr(actor + 0x40)) reinterpret_cast<Send>(GameAddr(0x140B0E510))(brain, &ev);
+            Log("netclone: brain event 0x%x sent to the clone", g_brainEvent);
+        }
         Log("netclone: owner NetGOHActor %p (vt %p)", reinterpret_cast<void*>(g_owner), reinterpret_cast<void*>(Ptr(g_owner)));
         if (!g_clone || !g_owner) g_failed = true;
         return;
