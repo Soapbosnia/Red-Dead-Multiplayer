@@ -615,6 +615,7 @@ void SetPuppetSteer(uint32_t goh, float ex, float ez, bool on) {
 }
 void SetCoverAttachMode(int mode) { g_coverAttachMode = mode; }
 void SetFullUpdateActor(uintptr_t actor) { g_fullUpdateActor = actor; }
+bool GivePlayerComponents(uintptr_t actor) { return AddPlayerComponents(actor); }
 
 bool IsPuppetAiming(uint32_t goh) {
     const auto it = g_byGoh.find(goh);

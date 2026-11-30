@@ -1445,3 +1445,54 @@ Goal: before betting on the console game's leftover network code, run its owner 
   network that turns the motion into leg cycles and root motion (on the player driven by its behaviour, MarstonBehave,
   which is a no-op without playerInfo). Next: what drives the move network's locomotion state for a remote actor
   (the synced action list / behaviour goal on the console, or a behaviour clones should run).
+* **Below the motion layer (read-only RE, 2026-11-30).** Not tested in game, and **not conclusive**. What the code
+  shows, then what to measure.
+  - **Not the brain.** On 2026-11-13 NPC puppets walked with real animation with **no active behaviour** (holder
+    +0x388 null). They only had a desire written into FUN_140ba6a80 (see "Puppet WALK/RUN ANIMATION: SOLVED"). So the
+    behaviour (MarstonBehave or another) is not what makes legs cycle. Once the desire reaches the request builder
+    and the motion update, the rest is the motion's own components.
+  - **The leg cycle lives in the locomotion component** (motion+0xaa8->+0x58), not on the anim side +0xb0:
+    - per frame FUN_140cfbc90 -> **FUN_140cf1c60**, which **returns at once unless loco +0x15e8 (the current gait
+      clip) is set**. It advances the phase **+0x1718** (0..1, fmod) / +0x1724 at rate +0x1714, with +0x1568 as the
+      blend-out clip;
+    - **gait selection FUN_140cf7030**: the gait is the mount's loco +0x16f4 when riding (inventory +0x8a0), else
+      FUN_140cf75a0(loco, &gait, ...) works it out from the motion. On a change it loads the clip with
+      **FUN_140cf16f0(loco+0x14e8, *(loco+0x20) + gait*0x80)**, which ends in +0x15e8, and stores loco +0x16f4 = gait;
+    - so a missing clip-set entry at **loco+0x20 [gait*0x80]**, or +0x15e8 staying null, gives exactly "gait set,
+      idle pose".
+  - **Clones move by net velocity, not root motion (the "network controlled" mode).** The character controller's
+    motion step **FUN_14055a620(cc, &dPos, &dRot, &vel, &angVel, dt, ?, reset)** first builds dPos / dRot from the
+    anim root motion (cc +0x860.., +0x870.., +0xb48 / +0xb4c). Then, when `(actor+0x118 & 2) == 0 && (cc+0xb95 &
+    1) && netobj exists`, it **replaces** them:
+    - dPos = netobj **+0xd0..+0xd8** x dt and dRot = netobj **+0xa0..+0xa8** x dt, when netobj **+0x157** is set;
+    - zero otherwise.
+    So with position updates off a clone cannot move, by design. With +0x118 bit1 set the root motion is used, but
+    there is none, because the cycle is not running.
+    Also: the same function zeroes everything when `DAT_1422d9be5 && (actor+0x112 & 4) && !DAT_1422d9be6 &&
+    !cc+0x840`; that global is used by about 35 functions (a cutscene / scripted freeze, most likely). And in
+    FUN_140ac7520 (an actor physics update, branch actor +0x144 & 0x800) a clone is pulled to the blender's predicted
+    matrix (FUN_1404f23b0) through FUN_140ae0100(actor, {7, ..., 0x83}).
+  - **Remote-only anim-graph conditions** read the net object, all for ledges and climbing, none for walking:
+    FUN_140cac650 (+0x547), FUN_140cacbb0 (+0x571 && !+0x57d), FUN_140cacbf0 (+0x578), FUN_140cacc20 (+0x579),
+    FUN_140ca9830 (+0x272). The climb component FUN_140d31010 reads +0x571 / +0x57d too. I found no
+    "RemotePlayerOnly" / "RemoteActor" path to start: those strings have no code references (data only).
+  - **Candidate to try: the player components.** noPlayerInfo skips the actor +0xb8 / +0xd8 components that
+    FUN_140ae3ff0 creates from the player template (FUN_140597660 on *(*(*(0x142AE0468)+0x18)+0x10) +0xb8 / +0xe8,
+    vfunc +8 then +0x18). The puppets get them (puppet_player.cpp) and animate; the clone, built with flags 4 | 8,
+    does not have them. Unproven link to the clip set, but cheap: create them on the clone exactly as for puppets.
+  - **What to log, clone vs player** (one line each, walking):
+    - loco +0x15e8, +0x1568, +0x14e8;
+    - the qword at *(loco+0x20) + g*0x80 for g = 0..4;
+    - loco +0x16f4 / +0x16f8, +0x1714, **+0x1718** (should cycle), +0x1998, +0x2340, +0x23e8, +0x2405;
+    - actor +0xb8 / +0xd8, +0x112, +0x144, cc +0xb95.
+    If +0x1718 cycles on the clone and the pose is still idle, the problem is after the locomotion component (the
+    blend into the skeleton). If +0x15e8 is null or the table is empty, it is the clip set.
+  - **A/B without RE:** spawn a plain NPC puppet (FUN_1402209e0 asPlayer=0) and feed it the same desire copy. If it
+    walks and the clone does not, the difference is the spawn kind (flags 4 | 8: player bit, no player components).
+    Spawning the clone with flags 8 alone (no player bit) is a second cheap check.
+* **Leg cycle not running** (2026-11-30): the clone's locomotion component has its clip table and an idle clip
+  loaded, but its gait (+0x16f4) stays 0 and its phase (+0x1718) stays 0.00, while the player's gait follows its
+  movement and the phase cycles. Player components (+0xb8 / +0xd8, as for puppets) and actor +0x112 bit0 added:
+  no change. The per-frame update FUN_140cfbc90 (loco vtable slot at 0x141D47A70) returns at once when loco +0x18
+  is null: next run logs loco +0x18 / +0x2409 for both (code in place, not run yet). Other difference: actor +0x144
+  0x00800006 (player) vs 0x00801008 (clone).

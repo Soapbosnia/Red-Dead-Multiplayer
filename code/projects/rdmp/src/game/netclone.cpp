@@ -56,6 +56,8 @@ bool g_apply = true;          // [debug] netclone_apply: call the clone's vfunc 
 float g_side = 3.0f;
 float g_quatSign = 1.0f;
 bool g_ownership = true;      // [debug] netclone_ownership
+bool g_playerComponents = true;  // [debug] netclone_player_components
+bool g_bit112 = true;            // [debug] netclone_112
 bool g_set7e4 = true;         // [debug] netclone_7e4
 bool g_local = false;         // [debug] netclone_local: set the clone's actor +0x118 bit1 (simulated locally, like puppets)
 bool g_sendPos = true;        // [debug] netclone_pos: 0 = no position updates (the clone moves only by its own locomotion)
@@ -297,6 +299,21 @@ void LogState(const char* who, uintptr_t netobj, uintptr_t actor) {
         std::memcpy(&l54, reinterpret_cast<void*>(locoComp + 0x1754), 4);
         std::memcpy(&ld4, reinterpret_cast<void*>(locoComp + 0x17d4), 4);
     }
+    if (locoComp && IsReadable(locoComp + 0x2408, 8)) {
+        const uintptr_t table = Ptr(locoComp + 0x20);
+        uint64_t clips[5] = {};
+        for (int g = 0; g < 5; ++g) clips[g] = table && IsReadable(table + g * 0x80, 8) ? Ptr(table + g * 0x80) : 0;
+        float phase = 0.0f, rate = 0.0f;
+        std::memcpy(&phase, reinterpret_cast<void*>(locoComp + 0x1718), 4);
+        std::memcpy(&rate, reinterpret_cast<void*>(locoComp + 0x1714), 4);
+        Log("netclone: %s leg cycle: clip +0x15e8 %p out +0x1568 %p | gait +0x16f4 %u phase +0x1718 %.2f rate %.2f | clip table %p: "
+            "%llx %llx %llx %llx %llx | loco +0x18 %p +0x2409 %02x vt %p | actor +0xb8 %p +0xd8 %p +0x112 %02x +0x144 %08x cc+0xb95 %02x", who,
+            reinterpret_cast<void*>(Ptr(locoComp + 0x15e8)), reinterpret_cast<void*>(Ptr(locoComp + 0x1568)), U32(locoComp + 0x16f4),
+            phase, rate, reinterpret_cast<void*>(table), clips[0], clips[1], clips[2], clips[3], clips[4],
+            reinterpret_cast<void*>(Ptr(locoComp + 0x18)), Byte(locoComp + 0x2409), reinterpret_cast<void*>(Ptr(locoComp)),
+            reinterpret_cast<void*>(Ptr(actor + 0xb8)), reinterpret_cast<void*>(Ptr(actor + 0xd8)), Byte(actor + 0x112),
+            U32(actor + 0x144), cc ? Byte(cc + 0xb95) : 0xff);
+    }
     Log("netclone: %s move blend (motion +0xab0 / +0xab4) %.2f / %.2f, effective gait %u | loco comp +0x1748 %.2f +0x1754 %.2f +0x17d4 %.2f",
         who, blendA, blendB, motion ? U32(motion + 0xad4) : 0, l48, l54, ld4);
     Log("netclone: %s brain holder %p behaviour %p vt %p | inputs speed %.2f gait %u flags %02x %02x | motion +0xac4 %u +0xc6e %u +0xc6d %u", who,
@@ -329,6 +346,8 @@ void LoadNetCloneConfig(const wchar_t* ini) {
     GetPrivateProfileStringW(L"debug", L"netclone_side_m", L"3", b, 32, ini);
     g_side = static_cast<float>(_wtof(b));
     g_brainEvent = static_cast<int>(GetPrivateProfileIntW(L"debug", L"netclone_brain_event", 0, ini));
+    g_playerComponents = GetPrivateProfileIntW(L"debug", L"netclone_player_components", 1, ini) != 0;
+    g_bit112 = GetPrivateProfileIntW(L"debug", L"netclone_112", 1, ini) != 0;
     g_set7e4 = GetPrivateProfileIntW(L"debug", L"netclone_7e4", 1, ini) != 0;
     g_local = GetPrivateProfileIntW(L"debug", L"netclone_local", 0, ini) != 0;
     g_sendPos = GetPrivateProfileIntW(L"debug", L"netclone_pos", 1, ini) != 0;
@@ -361,6 +380,13 @@ void NetCloneFrame() {
             const uintptr_t before = a ? Ptr(a + 0x28) : 0;
             PreparePuppetLocomotion(g_cloneGoh);
             Log("netclone: clone AI component %p -> %p", reinterpret_cast<void*>(before), reinterpret_cast<void*>(a ? Ptr(a + 0x28) : 0));
+            // a clone (spawn flag 8, noPlayerInfo) is built without the player components our puppets get; with
+            // them puppets animate ([debug] netclone_player_components)
+            if (a && g_playerComponents) {
+                const bool ok = GivePlayerComponents(a);
+                Log("netclone: clone player components %s: +0xb8 %p +0xd8 %p", ok ? "added" : "FAILED",
+                    reinterpret_cast<void*>(Ptr(a + 0xb8)), reinterpret_cast<void*>(Ptr(a + 0xd8)));
+            }
         }
         g_clone = MakeNetObject(g_cloneGoh, 0x52444D5000000002ull, true);
         Log("netclone: clone NetGOHActor %p (vt %p)", reinterpret_cast<void*>(g_clone), reinterpret_cast<void*>(Ptr(g_clone)));
@@ -406,6 +432,7 @@ void NetCloneFrame() {
     // the locomotion feeder (FUN_140493e80) puts the owner's locomotion blend values (block +0x3bc words 0 / 1) into the
     // clone's locomotion component (+0x1748 / +0x1754) only while the clone object's +0x7e4 is set ([debug] netclone_7e4)
     if (g_set7e4) *reinterpret_cast<uint8_t*>(g_clone + 0x7e4) = 1;
+    if (g_bit112) *reinterpret_cast<uint8_t*>(cloneActor + 0x112) |= 1;  // the player has it, the clone not ([debug] netclone_112)
     if (g_local) *reinterpret_cast<uint8_t*>(cloneActor + 0x118) |= 2;  // every frame: the apply copies IsLocal back
     const uintptr_t cloneHealth = Ptr(cloneActor + 0x60), playerHealth = Ptr(playerActor + 0x60);
     if (g_apply) reinterpret_cast<Fn>(Ptr(Ptr(g_clone) + 0x20))(g_clone, noManager);  // the clone's per-frame apply
