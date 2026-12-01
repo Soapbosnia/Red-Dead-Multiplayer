@@ -6,6 +6,7 @@
 // clock, one puppet per remote player is driven (locomotion desire + per-frame pull) `interp_ms` behind the newest
 // samples plus `lead_ms` prediction, and the server's blips are applied.
 #include "netclient.h"
+#include "netclone.h"
 
 #include <windows.h>
 
@@ -534,6 +535,7 @@ void NetFrame(float /*gameTime*/) {
             continue;
         }
         if (dist > g_streamIn && (!p.goh || p.hidden)) continue;  // out of range: no actor
+        if (!p.goh && NetCloneMode() == 2) continue;  // netclone spike: remote players are the game's clones instead
         if (!p.goh) {
             p.goh = SpawnRemotePuppet(v.pos, v.heading, v.name.c_str());
             Log("net: player %u \"%s\" -> puppet goh 0x%08x at (%.2f, %.2f, %.2f), %.0f m away", v.id, v.name.c_str(), p.goh,
@@ -798,5 +800,22 @@ bool RemotePuppetPosition(unsigned long long netId, float out[3]) {
     out[0] = p.x, out[1] = p.y, out[2] = p.z;
     return true;
 }
+
+// netclone spike (netclone.cpp), network mode: the local player's clone state out, the others' in (fw_api v21).
+bool NetSendCloneState(const uint8_t* data, int size) {
+    if (!g_api.send_clone_state) return false;
+    g_api.send_clone_state(data, size);
+    return true;
+}
+int NetPollCloneState(uint64_t* sender, uint8_t* data, int maxSize) {
+    if (!g_api.poll_clone_state) return 0;
+    static fw::CloneState st;
+    if (!g_api.poll_clone_state(&st)) return 0;
+    if (st.size <= 0 || st.size > maxSize) return -1;
+    *sender = st.sender;
+    std::memcpy(data, st.data, st.size);
+    return st.size;
+}
+
 
 }  // namespace rdmp

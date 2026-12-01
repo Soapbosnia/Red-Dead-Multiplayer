@@ -7,6 +7,7 @@
  */
 
 #include "server/server.h"
+#include "shared/clone_state.h"
 #include "shared/shot.h"
 
 #include <networking/replication/entity_registry.h>
@@ -47,6 +48,16 @@ namespace {
                             return;
                         }
                         server->BroadcastRPC(out, MafiaNet::Priority::High, MafiaNet::Reliability::ReliableOrdered, sender.Connection());
+                    });
+                // netclone spike (shared/clone_state.h): stamp the sender, pass it on; a newer state replaces a lost one
+                server->RegisterRPC<RDMP::Shared::CloneState>(
+                    [server](const RDMP::Shared::CloneState &in, Framework::Networking::Sender sender, Framework::Networking::Replication::World &) {
+                        RDMP::Shared::CloneState out = in;
+                        out.sender                   = sender.Avatar();
+                        if (!out.sender) {
+                            return;
+                        }
+                        server->BroadcastRPC(out, MafiaNet::Priority::High, MafiaNet::Reliability::UnreliableSequenced, sender.Connection());
                     });
             }
             LoadServerName();

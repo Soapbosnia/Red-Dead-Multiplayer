@@ -468,12 +468,14 @@ UpdateLevelFn g_updateLevelOrig = nullptr;
 constexpr uint8_t kUpdateLevelPrologue[13] = {0x44, 0x88, 0x44, 0x24, 0x18, 0x48, 0x89, 0x4C, 0x24, 0x08, 0x53, 0x56, 0x57};
 constexpr uintptr_t kUpdateLevel = 0x140AC1350;
 
-uintptr_t g_fullUpdateActor = 0;  // one more actor that always gets the full update (the netclone spike's clone)
+uintptr_t g_fullUpdateActors[16] = {};  // more actors that always get the full update (the netclone spike's clones)
 
 uint8_t UpdateLevelHook(uintptr_t a1, uintptr_t actor, uint8_t a3, uint32_t a4, void* a5, void* a6, void* a7) {
-    if (g_fullUpdateActor && actor == g_fullUpdateActor) {
-        g_updateLevelOrig(a1, actor, a3, a4, a5, a6, a7);
-        return 1;
+    for (const uintptr_t a : g_fullUpdateActors) {
+        if (a && actor == a) {
+            g_updateLevelOrig(a1, actor, a3, a4, a5, a6, a7);
+            return 1;
+        }
     }
     if (g_probePlayerBit) {
         for (auto& [goh, c] : g_byGoh) {
@@ -614,7 +616,10 @@ void SetPuppetSteer(uint32_t goh, float ex, float ez, bool on) {
     it->second->steerX = ex, it->second->steerZ = ez, it->second->steer = on;
 }
 void SetCoverAttachMode(int mode) { g_coverAttachMode = mode; }
-void SetFullUpdateActor(uintptr_t actor) { g_fullUpdateActor = actor; }
+void AddFullUpdateActor(uintptr_t actor) {
+    static size_t next = 0;
+    g_fullUpdateActors[next++ % (sizeof(g_fullUpdateActors) / sizeof(g_fullUpdateActors[0]))] = actor;
+}
 bool GivePlayerComponents(uintptr_t actor) { return AddPlayerComponents(actor); }
 
 bool IsPuppetAiming(uint32_t goh) {

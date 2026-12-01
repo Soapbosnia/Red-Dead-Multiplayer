@@ -74,8 +74,8 @@ void SetProbePlayerBit(bool on);
 void SetPuppetSteer(uint32_t goh, float ex, float ez, bool on);
 void SetPuppetSteerTuning(float gain, float maxBendDeg);
 void SetCoverAttachMode(int mode);
-// One more actor that always gets the full update, like the puppets (the netclone spike's clone).
-void SetFullUpdateActor(uintptr_t actor);
+// More actors that always get the full update, like the puppets (the netclone spike's clones; the last 16 kept).
+void AddFullUpdateActor(uintptr_t actor);
 // The player components (actor +0xb8 / +0xd8) a puppet gets, for another actor (the netclone spike's clone).
 bool GivePlayerComponents(uintptr_t actor);
 // In cover = the character controller's stance (actor+0x88 -> +0xb40, (word & 0xf00) == 0x100).

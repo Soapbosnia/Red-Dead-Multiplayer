@@ -11,6 +11,7 @@
 #include <integrations/client/networking/engine.h>
 #include <networking/network_client.h>
 
+#include "shared/clone_state.h"
 #include "shared/shot.h"
 #include "client/api.h"
 #include "client/client_natives.h"
@@ -52,6 +53,12 @@ namespace {
     fw::Shot g_shots[kShotQueue];
     int g_shotHead  = 0;
     int g_shotCount = 0;
+
+    // Other players' clone states (netclone spike, shared/clone_state.h), queued for rdmp.dll.
+    constexpr int kCloneQueue = 32;
+    fw::CloneState g_clones[kCloneQueue];
+    int g_cloneHead  = 0;
+    int g_cloneCount = 0;
 
     // Server-requested actions (script natives), queued for rdmp.dll to apply.
     constexpr int kActionQueue = 32;
@@ -120,6 +127,17 @@ namespace {
                     fw::Shot &s = g_shots[(g_shotHead + g_shotCount) % kShotQueue];
                     s = fw::Shot {shot.shooter, shot.weapon, {shot.startX, shot.startY, shot.startZ}, {shot.endX, shot.endY, shot.endZ}};
                     ++g_shotCount;
+                });
+                peer->RegisterRPC<RDMP::Shared::CloneState>([](const RDMP::Shared::CloneState &in, MafiaNet::Packet *) {
+                    if (g_cloneCount >= kCloneQueue) {  // full: drop the oldest
+                        g_cloneHead = (g_cloneHead + 1) % kCloneQueue;
+                        --g_cloneCount;
+                    }
+                    fw::CloneState &c = g_clones[(g_cloneHead + g_cloneCount) % kCloneQueue];
+                    c.sender          = in.sender;
+                    c.size            = in.size <= sizeof(c.data) ? in.size : 0;
+                    std::memcpy(c.data, in.data, c.size);
+                    ++g_cloneCount;
                 });
             }
             RDMP::Hud::Attach(g_client.get(), host);
@@ -314,6 +332,28 @@ namespace {
         peer->BroadcastRPC(shot);  // a client's only peer is the server
     }
 
+    void SendCloneState(const uint8_t *data, int32_t size) {
+        auto *net  = g_client ? g_client->GetNetworkingEngine() : nullptr;
+        auto *peer = net ? net->GetNetworkClient() : nullptr;
+        if (!peer || !data || size <= 0 || size > RDMP::Shared::CloneState::kMaxSize) {
+            return;
+        }
+        RDMP::Shared::CloneState st;
+        st.size = static_cast<uint16_t>(size);
+        std::memcpy(st.data, data, size);
+        peer->BroadcastRPC(st, MafiaNet::Priority::High, MafiaNet::Reliability::UnreliableSequenced);
+    }
+
+    int PollCloneState(fw::CloneState *out) {
+        if (g_cloneCount <= 0 || !out) {
+            return 0;
+        }
+        *out        = g_clones[g_cloneHead];
+        g_cloneHead = (g_cloneHead + 1) % kCloneQueue;
+        --g_cloneCount;
+        return 1;
+    }
+
     int PollShot(fw::Shot *out) {
         if (g_shotCount <= 0 || !out) {
             return 0;
@@ -473,6 +513,8 @@ extern "C" __declspec(dllexport) int rdmp_client_get_api(rdmp::fw::Api *out) {
     out->local_damage     = &LocalDamage;
     out->send_shot        = &SendShot;
     out->poll_shot        = &PollShot;
+    out->send_clone_state = &SendCloneState;
+    out->poll_clone_state = &PollCloneState;
     out->get_settings     = [](rdmp::fw::Settings *o) { RDMP::Frontend::GetSettings(o); };
     out->set_settings     = [](const rdmp::fw::Settings *in) {
         if (in) {

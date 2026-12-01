@@ -1509,3 +1509,10 @@ Goal: before betting on the console game's leftover network code, run its owner 
   clone feeder (brain inputs), the player's desire copy and the game's position blender. Apply is now off by default
   ([debug] netclone_apply=1 brings it back) until the health is synced. It had no hands: the story component mask
   (sandbox.cpp ApplyStoryComponentMask) is now set on the clone, as on puppets.
+* **Over the network** (2026-12-01, [debug] netclone=2, shared/clone_state.h, fw_api v21): each game packs its
+  player's state ~10 / s (transform, the brain-input move vector / heading / move bits, and the synced NetGOHActor
+  blocks: 502 bytes) and sends it through the client DLL; the server stamps the sender and relays it unreliable
+  sequenced; every other game spawns a clone per sender and applies the state (blocks into the clone's object, move
+  inputs in the feeder hook, transform through the game's blenders). Puppets are not spawned in this mode. Two copies
+  on one PC: each showed the other player as a clone, states arriving every ~80 ms, clones following their players.
+  Rewritten netclone.cpp keeps only what the clone needs; the diagnostic hooks are in git history (before this commit).
