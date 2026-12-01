@@ -1505,7 +1505,7 @@ Goal: before betting on the console game's leftover network code, run its owner 
   / sprint) and its phase +0x1718 cycles. Also checked and not needed: motion +0xc3c (0 player / -1 clone).
   The real fix is to sync the health (and its flags) instead of forcing them.
 * **The clone animates** (2026-12-01, seen by eye): with the clone's per-frame apply (vfunc +0x20) off, its health
-  is never zeroed, the dead flag never set, and the clone walks / runs with leg animation, driven by the game's
+  is never zeroed, the dead flag never set, and the clone walks / runs with leg animation (seen by eye, with hands after the mask), driven by the game's
   clone feeder (brain inputs), the player's desire copy and the game's position blender. Apply is now off by default
   ([debug] netclone_apply=1 brings it back) until the health is synced. It had no hands: the story component mask
   (sandbox.cpp ApplyStoryComponentMask) is now set on the clone, as on puppets.
