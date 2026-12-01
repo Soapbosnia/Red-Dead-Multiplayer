@@ -24,6 +24,7 @@
 #include "patch.h"
 #include "puppet_player.h"
 #include "sandbox.h"
+#include "scriptnatives.h"
 
 namespace rdmp {
 
@@ -82,6 +83,13 @@ struct Packed {
 static_assert(sizeof(Packed) <= 640, "fits shared/clone_state.h");
 
 struct Clone {
+    Vec3 lastPos{};         // the last received position
+    Vec3 lastVel{};         // and velocity
+    float lastHeading = 0.0f;
+    ULONGLONG lastFrameMs = 0;
+    float gapSum = 0.0f, gapMax = 0.0f;
+    int gapN = 0;
+    int snaps = 0;          // received states the blender snapped to (gap past its threshold), since the last log
     uint32_t goh = 0;
     uintptr_t obj = 0;
     uint8_t move[16] = {};
@@ -94,6 +102,10 @@ struct Clone {
 
 int g_mode = 0;          // [debug] netclone
 float g_side = 3.0f;     // [debug] netclone_side_m (mode 1)
+bool g_pull = true;      // [debug] netclone_pull
+bool g_gameBlend = false; // [debug] netclone_game_blend: 1 = the game's blenders (snapped and slid), 0 = our correction
+int g_sendMs = 50;       // [debug] netclone_send_ms: how often the local state goes out
+float g_latency = 0.1f;  // [debug] netclone_latency_ms: what the blenders predict ahead (no session clock to measure it)
 uintptr_t g_owner = 0;   // the local player's NetGOHActor
 uint32_t g_ownerGoh = 0;
 std::map<uint64_t, Clone> g_clones;  // by sender's network id (mode 1: 0)
@@ -146,7 +158,7 @@ uint32_t SpawnCloneActor(const Vec3& pos, float headingDeg, uint64_t id) {
 // 0. Velocity and angular velocity go onto the actor through the target interface (obj+0x80, vfuncs +0x48 / +0x60);
 // the facing blender (vfunc +0x140) and position blender (vfunc +0x138) store a target and a correction rate, which
 // the per-frame update works off; a gap past the snap threshold (2.5 m) sets the matrix at once.
-void ReceiveTransform(uintptr_t obj, const float pos[4], const float quat[4], const float vel[4], const float angVel[4]) {
+bool ReceiveTransform(uintptr_t obj, const float pos[4], const float quat[4], const float vel[4], const float angVel[4]) {
     using V = void (*)(uintptr_t);
     using SetVec = void (*)(uintptr_t, const float*);
     const uintptr_t iface = obj + 0x80;
@@ -161,8 +173,8 @@ void ReceiveTransform(uintptr_t obj, const float pos[4], const float quat[4], co
     std::memcpy(q, quat, 16), std::memcpy(p, pos, 16), std::memcpy(v, vel, 16), std::memcpy(w, angVel, 16);
     uint32_t snap = 0;
     using Blend = void (*)(uintptr_t, float, float*, float*, uint32_t*, void*);
-    reinterpret_cast<Blend>(Ptr(Ptr(obj) + 0x140))(obj, 0.0f, q, w, &snap, mat);
-    reinterpret_cast<Blend>(Ptr(Ptr(obj) + 0x138))(obj, 0.0f, p, v, &snap, mat);
+    reinterpret_cast<Blend>(Ptr(Ptr(obj) + 0x140))(obj, g_latency, q, w, &snap, mat);
+    reinterpret_cast<Blend>(Ptr(Ptr(obj) + 0x138))(obj, g_latency, p, v, &snap, mat);
     if (snap & 0xff) {
         using IsX = bool (*)(uintptr_t);
         if (reinterpret_cast<IsX>(Ptr(Ptr(obj) + 0x68))(obj)) reinterpret_cast<V>(Ptr(Ptr(iface) + 0x18))(iface);
@@ -171,6 +183,7 @@ void ReceiveTransform(uintptr_t obj, const float pos[4], const float quat[4], co
     std::memcpy(reinterpret_cast<void*>(obj + 0xc0), pos, 16);   // last received position
     std::memcpy(reinterpret_cast<void*>(obj + 0x90), quat, 16);  // and orientation
     *reinterpret_cast<float*>(obj + 0xb0) = *reinterpret_cast<float*>(GameAddr(kGameTime));
+    return (snap & 0xff) != 0;
 }
 
 // The clone feeder FUN_1404971d0(actor, inputs = brain holder +0x3b8, ctx), run for every actor right after its
@@ -236,6 +249,10 @@ void ApplyState(uint64_t id, const Packed& st, float shiftX) {
     // the locomotion feeder (FUN_140493e80) puts the locomotion blend values into the clone's locomotion component only
     // while this is set
     *reinterpret_cast<uint8_t*>(c.obj + 0x7e4) = 1;
+    // the per-frame pull toward the blender's predicted matrix (FUN_1404f23b0 through a transform message, in the actor
+    // physics update FUN_140ac7520) only runs while actor +0x144 bit 0x800 is set; the clone spawns without it
+    // ([debug] netclone_pull)
+    if (g_pull) *reinterpret_cast<uint32_t*>(ActorFromGohHandle(c.goh) + 0x144) |= 0x800;
     std::memcpy(c.move, st.move, 16);
     c.moveHeading = st.moveHeading;
     c.moveBits = st.moveBits;
@@ -248,7 +265,55 @@ void ApplyState(uint64_t id, const Packed& st, float shiftX) {
     alignas(16) const float v[4] = {st.vel[0], st.vel[1], st.vel[2], 0.0f};
     alignas(16) const float q[4] = {0.0f, std::sin(h * 0.5f), 0.0f, std::cos(h * 0.5f)};
     alignas(16) const float w[4] = {};
-    ReceiveTransform(c.obj, p, q, v, w);
+    // how far the clone is from the state that just arrived (before it moves toward it)
+    Vec3 cp{};
+    float ch = 0.0f;
+    if (GetPuppetPose(c.goh, cp, ch) && c.lastMs) {
+        const float gap = std::sqrt((cp.x - pos.x) * (cp.x - pos.x) + (cp.z - pos.z) * (cp.z - pos.z));
+        c.gapSum += gap, c.gapN++, c.gapMax = gap > c.gapMax ? gap : c.gapMax;
+    }
+    c.lastPos = pos;
+    c.lastVel = Vec3{st.vel[0], st.vel[1], st.vel[2]};
+    c.lastHeading = st.heading;
+    if (g_gameBlend) {
+        if (ReceiveTransform(c.obj, p, q, v, w)) ++c.snaps;
+    } else {
+        // velocity only (the clone's controller moves it by the net velocity); the position is ours (CorrectClone)
+        using SetVec = void (*)(uintptr_t, const float*);
+        std::memcpy(reinterpret_cast<void*>(c.obj + 0xd0), v, 16);
+        reinterpret_cast<SetVec>(Ptr(Ptr(c.obj + 0x80) + 0x48))(c.obj + 0x80, reinterpret_cast<const float*>(c.obj + 0xd0));
+    }
+}
+
+// Our position correction for a clone (as the puppets' MTA-style one, puppet_control.cpp): every frame close a share
+// of the gap to the newest state, extrapolated along its velocity; past 3 m warp. NudgePuppet keeps the controller's
+// ground state.
+void CorrectClone(Clone& c, ULONGLONG now) {
+    if (!c.goh || !c.lastMs) return;
+    const float dt = c.lastFrameMs ? (now - c.lastFrameMs) / 1000.0f : 0.016f;
+    c.lastFrameMs = now;
+    Vec3 cur{};
+    float curHeading = 0.0f;
+    if (!GetPuppetPose(c.goh, cur, curHeading)) return;
+    // (a state can arrive after `now` was taken: never a negative age; and never more than half a second ahead)
+    const long long ageMs = static_cast<long long>(now) - static_cast<long long>(c.lastMs);
+    float ahead = (ageMs > 0 ? ageMs / 1000.0f : 0.0f) + g_latency;
+    if (ahead > 0.5f) ahead = 0.5f;
+    const Vec3 tgt{c.lastPos.x + c.lastVel.x * ahead, c.lastPos.y, c.lastPos.z + c.lastVel.z * ahead};
+    const float ex = tgt.x - cur.x, ey = tgt.y - cur.y, ez = tgt.z - cur.z;
+    const float err = std::sqrt(ex * ex + ez * ez);
+    if (err > 3.0f) {
+        SetPuppetTransform(c.goh, tgt, c.lastHeading);
+        ++c.snaps;
+        return;
+    }
+    float dh = c.lastHeading - curHeading;
+    while (dh > 180.0f) dh -= 360.0f;
+    while (dh < -180.0f) dh += 360.0f;
+    if (err < 0.05f && std::fabs(ey) < 0.3f && std::fabs(dh) < 5.0f) return;
+    const float k = 1.0f - std::exp(-dt / 0.1f);
+    const Vec3 np{cur.x + ex * k, cur.y + (std::fabs(ey) > 0.3f ? ey * k : 0.0f), cur.z + ez * k};
+    NudgePuppet(c.goh, np, curHeading + dh * k);
 }
 
 // The local player's state, packed (the owner object gathered it this frame).
@@ -258,9 +323,20 @@ void PackLocal(Packed& st, const Vec3& pos, float heading, ULONGLONG now) {
     const float dt = lastMs ? (now - lastMs) / 1000.0f : 0.0f;
     st.pos[0] = pos.x, st.pos[1] = pos.y, st.pos[2] = pos.z;
     st.heading = heading;
-    st.vel[0] = dt > 0 ? (pos.x - lastPos.x) / dt : 0.0f;
-    st.vel[1] = dt > 0 ? (pos.y - lastPos.y) / dt : 0.0f;
-    st.vel[2] = dt > 0 ? (pos.z - lastPos.z) / dt : 0.0f;
+    // the player's own velocity as the game has it (a position difference lags and jitters with the frame times)
+    float v[3] = {};
+    NativeCall c;
+    c.Int(0);
+    const uint32_t actor = c.Call(NativeHash("GET_PLAYER_ACTOR")) ? c.ResultUint() : 0;
+    NativeCall gv;
+    gv.Uint(actor).Ptr(v);
+    if (actor && gv.Call(NativeHash("GET_ACTOR_VELOCITY")) && gv.ResultBool()) {
+        st.vel[0] = v[0], st.vel[1] = v[1], st.vel[2] = v[2];
+    } else {
+        st.vel[0] = dt > 0 ? (pos.x - lastPos.x) / dt : 0.0f;
+        st.vel[1] = dt > 0 ? (pos.y - lastPos.y) / dt : 0.0f;
+        st.vel[2] = dt > 0 ? (pos.z - lastPos.z) / dt : 0.0f;
+    }
     lastPos = pos, lastMs = now;
     std::memcpy(st.move, g_playerMove, 16);
     st.moveHeading = g_playerMoveHeading;
@@ -281,6 +357,10 @@ void LoadNetCloneConfig(const wchar_t* ini) {
     wchar_t b[32];
     GetPrivateProfileStringW(L"debug", L"netclone_side_m", L"3", b, 32, ini);
     g_side = static_cast<float>(_wtof(b));
+    g_gameBlend = GetPrivateProfileIntW(L"debug", L"netclone_game_blend", 0, ini) != 0;
+    g_pull = GetPrivateProfileIntW(L"debug", L"netclone_pull", 1, ini) != 0;
+    g_sendMs = static_cast<int>(GetPrivateProfileIntW(L"debug", L"netclone_send_ms", 50, ini));
+    g_latency = static_cast<int>(GetPrivateProfileIntW(L"debug", L"netclone_latency_ms", 100, ini)) / 1000.0f;
     if (g_mode && !g_feederOrig) {
         g_feederOrig = reinterpret_cast<FeederFn>(DetourPic(GameAddr(0x1404971D0), kFeederPrologue, sizeof(kFeederPrologue),
                                                             reinterpret_cast<void*>(&FeederHook)));
@@ -312,7 +392,7 @@ void NetCloneFrame() {
 
     static ULONGLONG nextSend = 0;
     if (now >= nextSend) {
-        nextSend = now + 100;
+        nextSend = now + g_sendMs;
         Packed st{};
         PackLocal(st, pos, heading, now);
         if (g_mode == 1) ApplyState(0, st, g_side);
@@ -327,15 +407,20 @@ void NetCloneFrame() {
             ApplyState(sender, *reinterpret_cast<const Packed*>(buf), 0.0f);
         }
     }
+    if (!g_gameBlend)
+        for (auto& [id, c] : g_clones) CorrectClone(c, now);
     static ULONGLONG nextLog = 0;
     if (now > nextLog && !g_clones.empty()) {
         nextLog = now + 5000;
-        for (const auto& [id, c] : g_clones) {
+        for (auto& [id, c] : g_clones) {
             Vec3 cp{};
             float ch = 0.0f;
             GetPuppetPose(c.goh, cp, ch);
-            Log("netclone: player %llu clone at (%.1f, %.1f, %.1f) h %.0f, last state %llu ms ago", static_cast<unsigned long long>(id),
-                cp.x, cp.y, cp.z, ch, static_cast<unsigned long long>(now - c.lastMs));
+            Log("netclone: player %llu clone at (%.1f, %.1f, %.1f) h %.0f, last state %llu ms ago | 5 s: %d states, gap to the "
+                "arriving state mean %.2f m max %.2f m, %d snaps",
+                static_cast<unsigned long long>(id), cp.x, cp.y, cp.z, ch, static_cast<unsigned long long>(now > c.lastMs ? now - c.lastMs : 0), c.gapN,
+                c.gapN ? c.gapSum / c.gapN : 0.0f, c.gapMax, c.snaps);
+            c.snaps = 0, c.gapN = 0, c.gapSum = 0.0f, c.gapMax = 0.0f;
         }
     }
 }

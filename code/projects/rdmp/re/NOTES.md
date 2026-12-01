@@ -1516,3 +1516,12 @@ Goal: before betting on the console game's leftover network code, run its owner 
   inputs in the feeder hook, transform through the game's blenders). Puppets are not spawned in this mode. Two copies
   on one PC: each showed the other player as a clone, states arriving every ~80 ms, clones following their players.
   Rewritten netclone.cpp keeps only what the clone needs; the diagnostic hooks are in git history (before this commit).
+* **Teleports and sliding over the network, fixed with our correction** (2026-12-01). With the game's blenders
+  (latency 0, 10 / s, velocity from position differences) the clone fell 0.7-2.3 m behind (mean gap to each arriving
+  state) and snapped 1-3 times every 5 s: the per-frame pull toward the blend target never ran (it lives in the actor
+  physics update FUN_140ac7520 behind actor +0x144 & 0x800; setting that bit changed nothing) and the clone moved by
+  the net velocity alone. Now: 20 states / s (14 / s arrive), the player's real velocity (GET_ACTOR_VELOCITY), the
+  net velocity still set on the clone (its controller moves it by it), and the position corrected every frame like
+  the puppets' MTA-style correction (share of the gap to the newest state extrapolated by velocity + 100 ms,
+  NudgePuppet keeping the ground, warp past 3 m; [debug] netclone_game_blend=1 = the game's blenders). Two copies,
+  copy 1 walking / sprinting / turning: gap mean 0.01-0.07 m, max 0.8 m, no snaps in 45 s.
