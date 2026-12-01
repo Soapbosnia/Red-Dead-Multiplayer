@@ -65,6 +65,8 @@ float ActorHeadingDeg(uintptr_t actor);
 uint32_t ActorHandleFromGohHandle(uint32_t gohHandle);
 // Puppet actor, with an AI brain created if missing (needed for the locomotion override). 0 = gone.
 uintptr_t PreparePuppetLocomotion(uint32_t goh);
+// The model component mask the story script sets after creating the player (without it: no hands).
+void ApplyStoryComponentMask(uintptr_t actor, const char* who);
 bool GetPuppetPosition(uint32_t goh, Vec3& pos);
 bool GetPuppetPose(uint32_t goh, Vec3& pos, float& headingDeg);
 // Distance streaming of remote players: release / re-create the puppet's actor instance (goh Actor vf2 / vf0).

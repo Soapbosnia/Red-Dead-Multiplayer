@@ -53,7 +53,9 @@ constexpr Range kBlocks[] = {
 };
 
 bool g_enabled = false;
-bool g_apply = true;          // [debug] netclone_apply: call the clone's vfunc +0x20 every frame
+// [debug] netclone_apply: call the clone's vfunc +0x20 every frame. Off by default: it applies the synced health, which
+// the spike does not carry, so the clone is zeroed and flagged dead every frame (no leg animation).
+bool g_apply = false;
 float g_side = 3.0f;
 float g_quatSign = 1.0f;
 bool g_ownership = true;      // [debug] netclone_ownership
@@ -379,7 +381,7 @@ void LoadNetCloneConfig(const wchar_t* ini) {
                                                         reinterpret_cast<void*>(&LocoHook)));
         Log("netclone: leg-cycle hook %s", g_locoOrig ? "installed" : "FAILED");
     }
-    g_apply = GetPrivateProfileIntW(L"debug", L"netclone_apply", 1, ini) != 0;
+    g_apply = GetPrivateProfileIntW(L"debug", L"netclone_apply", 0, ini) != 0;
     wchar_t b[32];
     GetPrivateProfileStringW(L"debug", L"netclone_side_m", L"3", b, 32, ini);
     g_side = static_cast<float>(_wtof(b));
@@ -422,6 +424,7 @@ void NetCloneFrame() {
             Log("netclone: clone AI component %p -> %p", reinterpret_cast<void*>(before), reinterpret_cast<void*>(a ? Ptr(a + 0x28) : 0));
             // a clone (spawn flag 8, noPlayerInfo) is built without the player components our puppets get; with
             // them puppets animate ([debug] netclone_player_components)
+            if (a) ApplyStoryComponentMask(a, "netclone");  // hands and the rest of the story outfit
             if (a && g_playerComponents) {
                 const bool ok = GivePlayerComponents(a);
                 Log("netclone: clone player components %s: +0xb8 %p +0xd8 %p", ok ? "added" : "FAILED",
