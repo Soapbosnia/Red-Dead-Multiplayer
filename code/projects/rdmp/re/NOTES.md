@@ -1496,3 +1496,11 @@ Goal: before betting on the console game's leftover network code, run its owner 
   no change. The per-frame update FUN_140cfbc90 (loco vtable slot at 0x141D47A70) returns at once when loco +0x18
   is null: next run logs loco +0x18 / +0x2409 for both (code in place, not run yet). Other difference: actor +0x144
   0x00800006 (player) vs 0x00801008 (clone).
+* **Found: the leg cycle was skipped because the clone was flagged dead** (2026-12-01). Hook on the locomotion
+  component's update FUN_140cfbc90: ~70 / s for the player (called from 0x140CEAB16 in FUN_140ceaa40), **0 for the
+  clone**. The motion update FUN_140ce95f0 calls FUN_140ceaa40 only while the actor's health component +0x150 bit
+  0x40 is clear; the clone's first apply zeroed its health, the game set 0x40, and it sets it again every frame
+  (restoring the number alone does not clear it). Clearing it each frame after the apply ([debug] netclone_clear_40):
+  the clone's leg-cycle update runs ~75 / s like the player's, its gait clip follows the player's (idle / walk / run
+  / sprint) and its phase +0x1718 cycles. Also checked and not needed: motion +0xc3c (0 player / -1 clone).
+  The real fix is to sync the health (and its flags) instead of forcing them.
