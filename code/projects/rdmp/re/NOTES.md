@@ -1535,3 +1535,17 @@ Goal: before betting on the console game's leftover network code, run its owner 
   known so far is docs/NETGOH_SYNC_MAP.md, the raw dump re/out/netgoh_sync_tree.txt (not in git).
 * SyncData group names from FUN_140497f40: Health (+0x240 .. +0x272), Hogtie, BlipInfo, SlowChangeData /
   Visibility / Blinking. The spike missed Health, which is why the clone's apply killed it.
+* The appliers (2026-12-04, read-only; docs/NETGOH_SYNC_MAP.md "How a clone applies the fields"). The decompiles
+  are in build/ghidra/sync (not in git). The fields are named per block from what each applier writes.
+  - **Corrections from the apply side.**
+    - +0x3b0 is the component visibility mask (hands, hat, clothes).
+    - +0x444 / +0x44c are the hitch, not the mount.
+    - +0x5a8 is the ridden horse whose brain is driven, not a weapon.
+    - +0x520 / +0x550 are the ladder and climb objects.
+    - +0x4fc..+0x512 are the remote player's cover. It is applied to the controller by FUN_14056c090.
+  - **Blender** (FUN_1404f1440 / FUN_1404f1c70).
+    - Dead zone: max(0.01 m, netobj +0x148). The locomotion applier sets +0x148 to 0.15 m while the remote player
+      stands.
+    - Correction over N = max(5, fps x clamp(dt + 0.5 x error, 0.3, 1)) frames.
+    - Snap at |velocity| + 2.5 m.
+    - Heading: N from clamp(dt + 0.2 x angle, 0.3, 1); snap under 0.001 rad or at π/2 and above.
