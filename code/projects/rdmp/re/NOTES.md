@@ -1529,7 +1529,7 @@ Goal: before betting on the console game's leftover network code, run its owner 
 ## The NetGOHActor sync map (2026-12-04, docs/NETGOH_SYNC_MAP.md, [debug] synctree_dump=1)
 * The sync tree is built only when a session starts (DAT_142b586f0 null before); FUN_14049a080() (no arguments)
   builds it on demand. Walked at runtime (src/game/synctree.cpp): parents are a wrapper (vt 0x141D69B28, child at
-  +0x28, child +0x18 = parent) or a composite (vt 0x141D69D8 → 0x141D699D8, children array +0x28, u16 count +0x30);
+  +0x28, child +0x18 = parent) or a composite (vt 0x141D699D8, children array +0x28, u16 count +0x30);
   a leaf has its field's NetGOHActor byte offset at +0x20, its accessor at +0x28 and its encoding (bit count at
   +0x30 or +0x32, float range at +0x30 / +0x34). 264 nodes, **202 fields**; the table with encodings and the names
   known so far is docs/NETGOH_SYNC_MAP.md, the raw dump re/out/netgoh_sync_tree.txt (not in git).
