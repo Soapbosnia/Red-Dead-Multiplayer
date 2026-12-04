@@ -23,6 +23,7 @@
 #include "sandbox.h"
 #include "shots.h"
 #include "netclone.h"
+#include "synctree.h"
 #include "scriptnatives.h"
 #include "shared/weapons.h"
 #include "watch.h"
@@ -222,6 +223,7 @@ void InitWeapons(const wchar_t* iniPath) {
     g_groundWatch = static_cast<int>(GetPrivateProfileIntW(L"debug", L"ground_watch", 0, iniPath));  // 1 local, 2 a puppet
     SetProbePlayerBit(GetPrivateProfileIntW(L"net", L"puppet_full_update", 1, iniPath) != 0);
     LoadNetCloneConfig(iniPath);
+    LoadSyncTreeConfig(iniPath);
     SetCoverAttachMode(static_cast<int>(GetPrivateProfileIntW(L"debug", L"cover_attach_mode", 1, iniPath)));
     g_puppetFactionStatus = static_cast<int>(GetPrivateProfileIntW(L"debug", L"puppet_faction_status", 0, iniPath));
     g_aimHoldTarget = GetPrivateProfileIntW(L"debug", L"aim_hold_target", 0, iniPath) != 0;
@@ -347,6 +349,7 @@ void InputProbeFrame() {
 
 void WeaponsFrame() {
     NetCloneFrame();
+    SyncTreeFrame();
     if (g_inputProbe && g_inputProbe == InstanceId()) InputProbeFrame();
     if (g_syncProbe) SyncProbeFrame();
     static bool groundWatched = false;  // [debug] ground_watch=1: who writes the local player's on-ground flag
