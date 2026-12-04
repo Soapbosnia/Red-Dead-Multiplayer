@@ -12,6 +12,7 @@ public class FindBytesJ extends GhidraScript {
     @Override
     public void run() throws Exception {
         String[] args = getScriptArgs();
+        final boolean dataToo = args[0].endsWith(".data.txt");
         try (PrintWriter out = new PrintWriter(args[0])) {
             for (int a = 1; a < args.length; ++a) {
                 String hx = args[a];
@@ -19,7 +20,7 @@ public class FindBytesJ extends GhidraScript {
                 for (int i = 0; i < pat.length; ++i) pat[i] = (byte) Integer.parseInt(hx.substring(i * 2, i * 2 + 2), 16);
                 out.println("## " + hx);
                 for (MemoryBlock b : currentProgram.getMemory().getBlocks()) {
-                    if (!b.isInitialized() || !b.isExecute()) continue;
+                    if (!b.isInitialized() || (!dataToo && !b.isExecute())) continue;
                     Address at = b.getStart();
                     while (at != null && at.compareTo(b.getEnd()) <= 0) {
                         Address hit = currentProgram.getMemory().findBytes(at, b.getEnd(), pat, null, true, monitor);

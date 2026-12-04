@@ -62,7 +62,7 @@ ranged float 141d6a520 (range at node +0x30 / +0x34); angle 141d6a5a8 (-pi..pi);
 | +0x2b4 | float | 32 |  |
 | +0x2b8 | float | 32 |  |
 | +0x2bc | u32 / handle | 32 |  |
-| +0x2c0 | ranged float | ? | aim: target point x |
+| +0x2c0 | ranged float | ? | aim: target point x; used by remote shots: a clone's bullet flies from its weapon to this point (FUN_1402ffd30) |
 | +0x2c4 | ranged float | ? | aim: target point y |
 | +0x2c8 | ranged float | ? | aim: target point z |
 | +0x2d0 | angle (-pi..pi) | ? | aim: angle (aim comp +0x370); measured: changes while aiming (aim angle) |
@@ -83,7 +83,7 @@ ranged float 141d6a520 (range at node +0x30 / +0x34); angle 141d6a5a8 (-pi..pi);
 | +0x36b | bool (1 bit) | 1 |  |
 | +0x36c | u8 | 8 | measured: 1 in cover |
 | +0x374 | u32 / handle | 32 | block +0x374 (FUN_140494130); measured: idle noise (swaps with +0x37c) |
-| +0x378 | u32 / handle | 32 |  |
+| +0x378 | u32 / handle | 32 | weapon slots (WeaponData / "WeaponSlot%02d", FUN_140498a40), +0x374..+0x394 |
 | +0x37c | u32 / handle | 32 | measured: idle noise |
 | +0x380 | u32 / handle | 32 |  |
 | +0x384 | u32 / handle | 32 |  |
@@ -243,3 +243,18 @@ its owner object gathered every frame, changes counted per field (idle noise lef
   position +0x500, id +0x508, state +0x510 / +0x511): the "behaviour goal" region holds the cover state.
 * **firing changes no field**: shots are not part of the actor's sync, they are events (to map next).
 * Not exercised yet: damage / death, mount, vehicle, hogtie, lasso, melee, ledges / climbing.
+
+## Events (not sync fields)
+The game's network event types (names in the string table at 0x141CB9000..0x141CBD000; each is a static registry
+object, e.g. RemoteLaunchEvent at 0x1422DFAD0: vt, id, name at +0x18, category +0x20, next +0x28, linked at start-up
+by FUN_140034f50-style initialisers): **NetProjectile::RemoteLaunchEvent, RemoteDamageEvent, RemoteDamageFailedEvent,
+RemoteDamageViewerEvent, RemoteExplosionEvent, RemoteReloadEvent, RemoteExplodeTargetEvent, RemoteThrowingEvent**;
+**NetActorDeath, NetActorEvent**; NetLasso (ReleaseAndReelIn, DragDamage, Use, HandleAttachmentActor); NetDoorEvent;
+NetPickup (Take, GiveItem, Invalid); NetTimeOfDay (TimeOfDay, AccelerationFactor, TOD and acceleration); NetPropEvent;
+creation events; NetObjectManager / NetObjectBase ownership and DataSyncMsg plumbing; script events
+(rdr2netscript::NetScriptEvent_*).
+
+**Remote shots on the console** (FUN_140302a50, the bullet launch, with a net manager present): a clone's shot
+(actor +0x118 bit1 clear) is fired locally from the clone's own weapon toward the clone's synced aim point
+(NetGOHActor +0x2c0..+0x2c8, FUN_1402ffd30, which also rebuilds the launch direction); a local shot goes through
+FUN_1402ff830. The outcome of hits travels as the NetProjectile Remote* events (to read next: who decides damage).
