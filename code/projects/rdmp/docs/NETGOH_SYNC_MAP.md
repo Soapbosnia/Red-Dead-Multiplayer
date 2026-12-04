@@ -17,10 +17,10 @@ ranged float 141d6a520 (range at node +0x30 / +0x34); angle 141d6a5a8 (-pi..pi);
 | +0x02c | u32 / handle | 32 | owner / object ids (movable base) |
 | +0x030 | s32 | 32 |  |
 | +0x058 | uint, n bits | 3 |  |
-| +0x090 | transform (position + orientation) | 150 | transform (position + orientation), 150 bits |
-| +0x0e0 | vec3 (3 floats) | 96 | velocity |
-| +0x100 | uint, n bits (array?) | 4 |  |
-| +0x157 | bool (1 bit) | 1 | "use net velocity" flag (the controller moves a clone by +0xd0 when set) |
+| +0x090 | transform (position + orientation) | 150 | transform (position + orientation), 150 bits; measured: changes every frame while moving / turning |
+| +0x0e0 | vec3 (3 floats) | 96 | velocity; measured: holds a world position (x, y, z), written rarely (seen once, in reload); not the velocity |
+| +0x100 | uint, n bits (array?) | 4 | measured: 1 -> 2 on reload |
+| +0x157 | bool (1 bit) | 1 | "use net velocity" flag (the controller moves a clone by +0xd0 when set); measured: set while moving |
 | +0x190 | vec3 (3 floats) | 96 | attach block |
 | +0x1a0 | vec3 (3 floats) | 96 | attach offset |
 | +0x1b8 | u32 / handle | 32 |  |
@@ -65,7 +65,7 @@ ranged float 141d6a520 (range at node +0x30 / +0x34); angle 141d6a5a8 (-pi..pi);
 | +0x2c0 | ranged float | ? | aim: target point x |
 | +0x2c4 | ranged float | ? | aim: target point y |
 | +0x2c8 | ranged float | ? | aim: target point z |
-| +0x2d0 | angle (-pi..pi) | ? | aim: angle (aim comp +0x370) |
+| +0x2d0 | angle (-pi..pi) | ? | aim: angle (aim comp +0x370); measured: changes while aiming (aim angle) |
 | +0x2d8 | angle (-pi..pi) | ? | aim: angle (aim comp +0x388) |
 | +0x2e0 | ranged float | ? | aim: +0x404 |
 | +0x2e4 | ranged float | ? | aim: +0x400 |
@@ -73,18 +73,18 @@ ranged float 141d6a520 (range at node +0x30 / +0x34); angle 141d6a5a8 (-pi..pi);
 | +0x2ec | ranged float | ? | aim blend +0x5c4 |
 | +0x2f0 | ranged float | ? | aim blend +0x5bc |
 | +0x2f4 | u32 / handle | 32 | aim target net id |
-| +0x2fd | bool (1 bit) | 1 | motion +0xc8c |
-| +0x314 | u32 / handle | 32 |  |
+| +0x2fd | bool (1 bit) | 1 | motion +0xc8c; measured: 1 while the weapon is raised (aim) |
+| +0x314 | u32 / handle | 32 | measured: a handle / id set in cover, cleared on leaving |
 | +0x324 | u32 / handle | 32 |  |
 | +0x334 | 48-bit value | 48 |  |
-| +0x368 | bool (1 bit) | 1 |  |
-| +0x369 | bool (1 bit) | 1 |  |
+| +0x368 | bool (1 bit) | 1 | measured: 1 in cover |
+| +0x369 | bool (1 bit) | 1 | measured: 1 in cover |
 | +0x36a | bool (1 bit) | 1 |  |
 | +0x36b | bool (1 bit) | 1 |  |
-| +0x36c | u8 | 8 |  |
-| +0x374 | u32 / handle | 32 | block +0x374 (FUN_140494130) |
+| +0x36c | u8 | 8 | measured: 1 in cover |
+| +0x374 | u32 / handle | 32 | block +0x374 (FUN_140494130); measured: idle noise (swaps with +0x37c) |
 | +0x378 | u32 / handle | 32 |  |
-| +0x37c | u32 / handle | 32 |  |
+| +0x37c | u32 / handle | 32 | measured: idle noise |
 | +0x380 | u32 / handle | 32 |  |
 | +0x384 | u32 / handle | 32 |  |
 | +0x388 | u32 / handle | 32 |  |
@@ -93,20 +93,20 @@ ranged float 141d6a520 (range at node +0x30 / +0x34); angle 141d6a5a8 (-pi..pi);
 | +0x394 | u32 / handle | 32 |  |
 | +0x399 | u8 | 8 |  |
 | +0x39b | bool (1 bit) | 1 |  |
-| +0x39c | bool (1 bit) | 1 |  |
+| +0x39c | bool (1 bit) | 1 | measured: idle noise |
 | +0x3a0 | u32 / handle | 32 | block +0x3a0 (FUN_140494320) |
 | +0x3a4 | u32 / handle | 32 |  |
 | +0x3b0 | u32 / handle | 32 |  |
 | +0x3bc | float, 16-bit quantized | 16 | locomotion: blend (loco +0x1744) |
 | +0x3c0 | float, 16-bit quantized | 16 | locomotion: loco +0x1754 |
-| +0x3c4 | float, 16-bit quantized | 16 | locomotion: heading |
-| +0x3c8 | float, 16-bit quantized | 16 | locomotion: move direction (inputs +0x320) |
+| +0x3c4 | float, 16-bit quantized | 16 | locomotion: heading; measured: heading (rad), follows turning |
+| +0x3c8 | float, 16-bit quantized | 16 | locomotion: move direction (inputs +0x320); measured: move direction (rad) |
 | +0x3cc | ranged float | ? | locomotion: speed override (inputs +0x314) |
 | +0x3d0 | float | 32 | locomotion: loco +0x17d4 |
 | +0x3d4 | float | 32 | locomotion: speed (modes 2/3) |
 | +0x3d8 | uint, n bits | 3 | locomotion: mode (1 gait, 2/3 speed) |
-| +0x3d9 | uint, n bits | 3 | locomotion: gait |
-| +0x3db | bool (1 bit) | 1 | locomotion: crouch |
+| +0x3d9 | uint, n bits | 3 | locomotion: gait; measured: gait 0 stand, 1 walk, 4 sprint |
+| +0x3db | bool (1 bit) | 1 | locomotion: crouch; measured: crouch, 1 in cover |
 | +0x3de | bool (1 bit) | 1 | locomotion: loco +0x240b |
 | +0x3e0 | float, 16-bit quantized | 16 | driving block (FUN_1404924d0) |
 | +0x3e8 | float, 16-bit quantized | 16 |  |
@@ -142,10 +142,10 @@ ranged float 141d6a520 (range at node +0x30 / +0x34); angle 141d6a5a8 (-pi..pi);
 | +0x440 | bool (1 bit) | 1 |  |
 | +0x444 | u32 / handle | 32 | mount: net id |
 | +0x44c | uint, n bits | 5 | mount: seat |
-| +0x451 | uint, n bits | 3 | action list: count |
+| +0x451 | uint, n bits | 3 | action list: count; measured: action count |
 | +0x452 | bool (1 bit) | 1 | motion+0xaa8->+0x80 +0x555 bit0 |
-| +0x454 | uint, n bits | 6 | action list: 8 action indices |
-| +0x455 | uint, n bits | 6 |  |
+| +0x454 | uint, n bits | 6 | action list: 8 action indices; measured: action ids: 0x23 sprint, 0x2a aim, 0x1d reload, 0x09 cover |
+| +0x455 | uint, n bits | 6 | measured: 2nd action (0x2a while aiming and firing) |
 | +0x456 | uint, n bits | 6 |  |
 | +0x457 | uint, n bits | 6 |  |
 | +0x458 | uint, n bits | 6 |  |
@@ -182,13 +182,13 @@ ranged float 141d6a520 (range at node +0x30 / +0x34); angle 141d6a5a8 (-pi..pi);
 | +0x4f0 | u32 / handle | 32 |  |
 | +0x4f8 | s8 | 8 |  |
 | +0x4f9 | uint, n bits | 3 |  |
-| +0x4fc | float | 32 |  |
-| +0x500 | ranged float | ? |  |
+| +0x4fc | float | 32 | measured: cover direction (rad), set in cover |
+| +0x500 | ranged float | ? | measured: cover position along the cover (0..1?) |
 | +0x504 | ranged float | ? |  |
-| +0x508 | u32 / handle | 32 |  |
+| +0x508 | u32 / handle | 32 | measured: cover handle / id |
 | +0x50c | u32 / handle | 32 |  |
-| +0x510 | uint, n bits | 2 |  |
-| +0x511 | uint, n bits | 3 |  |
+| +0x510 | uint, n bits | 2 | measured: cover value 2 |
+| +0x511 | uint, n bits | 3 | measured: cover state 3 in, 4 leaving |
 | +0x512 | uint, n bits | 4 |  |
 | +0x514 | bool (1 bit) | 1 |  |
 | +0x515 | bool (1 bit) | 1 |  |
@@ -214,7 +214,7 @@ ranged float 141d6a520 (range at node +0x30 / +0x34); angle 141d6a5a8 (-pi..pi);
 | +0x5a1 | bool (1 bit) | 1 | player: playerInfo +0x440 |
 | +0x5a2 | bool (1 bit) | 1 | player: playerInfo +0x441 |
 | +0x5a3 | bool (1 bit) | 1 | player: flag (playerInfo +0x3bc bit5) |
-| +0x5a4 | uint, n bits | 2 | player: aim state (playerInfo +0x410 -> +0x14) |
+| +0x5a4 | uint, n bits | 2 | player: aim state (playerInfo +0x410 -> +0x14); measured: aim state 0 / 2 (= playerInfo +0x410 -> +0x14) |
 | +0x5a8 | u32 / handle | 32 | player: weapon in hand (playerInfo +0x110) |
 
 ## Groups (from the builders' names and change flags)
@@ -231,3 +231,15 @@ The spike copied hand-picked ranges (0x200-0x210, 0x2c0-0x304, 0x3bc-0x3e0, 0x44
 it **missed Health** (+0x240..+0x272: the clone's apply then set health 0 and flagged it dead), the movable base,
 Hogtie / Visibility, driving / vehicle / mount, +0x310..+0x3b0 and **PlayerActorData** (+0x5a1..+0x5a8, which
 was mislabelled 0x440). A full sync carries every field above (their bytes), not ranges.
+
+## Which fields change per action (2026-12-04, [debug] syncwatch=1 with netclone=3, raw log re/out/syncwatch_run1.txt)
+A fixed sequence on the local player (idle, walk, sprint, stop, jump, turn, aim, aim + fire, reload, cover in / out),
+its owner object gathered every frame, changes counted per field (idle noise left out):
+* moving: transform +0x090, "moving" +0x157, heading +0x3c4, move direction +0x3c8, gait +0x3d9 (1 / 4 / 0);
+* actions +0x451 / +0x454..: sprint 0x23, aim 0x2a, reload 0x1d, cover 0x09 (jump's 0x15 is too short to catch);
+* aim: angle +0x2d0, weapon raised +0x2fd, aim state +0x5a4 = 2;
+* reload: +0x100 1 -> 2;
+* cover: crouch +0x3db, +0x368 / +0x369 / +0x36c, id +0x314, and the +0x4f0..+0x516 block (direction +0x4fc,
+  position +0x500, id +0x508, state +0x510 / +0x511): the "behaviour goal" region holds the cover state.
+* **firing changes no field**: shots are not part of the actor's sync, they are events (to map next).
+* Not exercised yet: damage / death, mount, vehicle, hogtie, lasso, melee, ledges / climbing.

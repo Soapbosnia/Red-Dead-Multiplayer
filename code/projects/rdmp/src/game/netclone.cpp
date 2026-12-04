@@ -351,6 +351,7 @@ void PackLocal(Packed& st, const Vec3& pos, float heading, ULONGLONG now) {
 }  // namespace
 
 int NetCloneMode() { return g_mode; }
+uintptr_t NetCloneOwner() { return g_owner; }
 
 void LoadNetCloneConfig(const wchar_t* ini) {
     g_mode = static_cast<int>(GetPrivateProfileIntW(L"debug", L"netclone", 0, ini));
@@ -390,6 +391,7 @@ void NetCloneFrame() {
     using Gather = void (*)(uintptr_t, void*);
     reinterpret_cast<Gather>(Ptr(Ptr(g_owner) + 0x18))(g_owner, noManager);
 
+    if (g_mode == 3) return;  // watch: the owner object only (synctree.cpp's field watcher reads it)
     static ULONGLONG nextSend = 0;
     if (now >= nextSend) {
         nextSend = now + g_sendMs;

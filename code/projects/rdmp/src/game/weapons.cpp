@@ -350,6 +350,7 @@ void InputProbeFrame() {
 void WeaponsFrame() {
     NetCloneFrame();
     SyncTreeFrame();
+    SyncWatchFrame();
     if (g_inputProbe && g_inputProbe == InstanceId()) InputProbeFrame();
     if (g_syncProbe) SyncProbeFrame();
     static bool groundWatched = false;  // [debug] ground_watch=1: who writes the local player's on-ground flag
